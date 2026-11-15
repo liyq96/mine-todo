@@ -8,6 +8,10 @@ declare global {
         App?: {
           FrontendReady: () => Promise<void>;
           ConfirmClose: () => Promise<void>;
+          SetDesktopMode: (enabled: boolean) => Promise<void>;
+          SetWindowAlwaysOnTop: (enabled: boolean) => Promise<void>;
+          SetDesktopTransparency: (value: number) => Promise<void>;
+          SaveDesktopTransparency: (value: number) => Promise<void>;
           GetBootstrap: () => Promise<BootstrapResponse>;
           ListGroups: () => Promise<TodoGroup[]>;
           UpdateGroup: (payload: { id: string; name: string }) => Promise<TodoGroup>;
@@ -62,6 +66,10 @@ export const backend = {
     return unsubscribe;
   },
   confirmClose: () => appBinding().ConfirmClose(),
+  setDesktopMode: (enabled: boolean) => appBinding().SetDesktopMode(enabled),
+  setWindowAlwaysOnTop: (enabled: boolean) => appBinding().SetWindowAlwaysOnTop(enabled),
+  setDesktopTransparency: (value: number) => appBinding().SetDesktopTransparency(value),
+  saveDesktopTransparency: (value: number) => appBinding().SaveDesktopTransparency(value),
   getBootstrap: () => appBinding().GetBootstrap(),
   listNotes: () => appBinding().ListNotes(),
   createNote: (payload: NoteDraft) => appBinding().CreateNote(payload),

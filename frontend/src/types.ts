@@ -72,12 +72,14 @@ export interface Todo {
 }
 
 export interface AppConfig {
+  desktopTransparency: number;
   storageDir: string;
   dbPath: string;
   language: 'zh-CN' | 'en-US';
 }
 
 export interface BootstrapResponse {
+  desktopTransparencySupported: boolean;
   config: AppConfig;
   groups: TodoGroup[];
   todos: Todo[];

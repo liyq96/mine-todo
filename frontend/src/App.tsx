@@ -6,6 +6,8 @@ import { APP_INFO, messages } from './appMessages';
 import type { Locale, WorkspaceMode } from './appTypes';
 import { CalendarModal } from './features/calendar/CalendarModal';
 import { DueDatePickerModal } from './features/calendar/DueDatePickerModal';
+import { DesktopWorkspace } from './features/desktop/DesktopWorkspace';
+import { DesktopSettingsModal } from './features/desktop/DesktopSettingsModal';
 import { NoteEditorPane } from './features/notes/NoteEditorPane';
 import { GlobalSearchDialog } from './features/search/GlobalSearchDialog';
 import { TrashModal } from './features/trash/TrashModal';
@@ -17,6 +19,8 @@ import { TodoSidebar } from './features/todos/TodoSidebar';
 import { useSubitemEditor } from './hooks/useSubitemEditor';
 import { useBusyState } from './hooks/useBusyState';
 import { useCloseGuard } from './hooks/useCloseGuard';
+import { useDesktopMode } from './hooks/useDesktopMode';
+import { useDesktopTransparency } from './hooks/useDesktopTransparency';
 import { useCalendarState } from './hooks/useCalendarState';
 import { useNoteWorkspace } from './hooks/useNoteWorkspace';
 import { useSettingsController } from './hooks/useSettingsController';
@@ -48,6 +52,8 @@ function App() {
 
   const {
     config,
+    setConfig,
+    desktopTransparencySupported,
     saveStatus,
     flushCurrentTodo,
     groups,
@@ -92,6 +98,28 @@ function App() {
   const locale: Locale = config?.language ?? 'zh-CN';
   const copy = messages[locale];
   const errorMessage = error === 'database changed' ? copy.databaseChanged : error;
+
+  const transparency = useDesktopTransparency({
+    savedTransparency: config?.desktopTransparency ?? 0,
+    onSaved: (value) => setConfig((current) => current ? { ...current, desktopTransparency: value } : current),
+    setSaving,
+    unknownErrorText: copy.unknownError as string,
+  });
+
+  const desktop = useDesktopMode({
+    todos, locale,
+    beforeChange: async () => {
+      if (!(await prepareWorkspaceChange())) return false;
+      clearSubitemEditingState();
+      setIsEditing(false);
+      setWorkspaceMode('todos');
+      setUndoTrash(null);
+      return true;
+    },
+    afterChange: () => setIsTransitioning(false),
+    setError,
+    unknownErrorText: copy.unknownError as string,
+  });
 
   const { isEmptyingTrash, emptyTrashError, handleEmptyTrash, clearEmptyTrashError } = useTrashActions({
     beforeUpdate: flushAllEdits,
@@ -141,6 +169,7 @@ function App() {
 
   useEffect(() => {
     function handleGlobalSearchShortcut(event: KeyboardEvent) {
+      if (desktop.isDesktopMode) return;
       if (event.repeat || event.isComposing) return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLocaleLowerCase() !== 'k') return;
       event.preventDefault();
@@ -148,7 +177,7 @@ function App() {
     }
     window.addEventListener('keydown', handleGlobalSearchShortcut);
     return () => window.removeEventListener('keydown', handleGlobalSearchShortcut);
-  }, []);
+  }, [desktop.isDesktopMode]);
 
   useTodoReminders(config?.dbPath ?? '', todos, copy.productivity.reminderBody);
 
@@ -258,6 +287,7 @@ function App() {
     if (!(await flushSubitems())) return false;
     if (!(await flushCurrentTodo())) return false;
     if (!(await flushCurrentNote())) return false;
+    if (!(await transparency.flush())) return false;
     return true;
   }
 
@@ -300,10 +330,10 @@ function App() {
     return true;
   }
 
-  async function handleCreateNewTodo(title = quickTitle, groupID?: string) {
+  async function handleCreateNewTodo(title = quickTitle, groupID?: string, dueDate = '') {
     if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
-    await handleCreateTodo(title, copy.newTodoTitle as string, groupID);
+    await handleCreateTodo(title, copy.newTodoTitle as string, groupID, dueDate);
   }
 
   async function handleConfirmDeleteTodo() {
@@ -437,7 +467,65 @@ function App() {
 
   return (
     <>
-      <div className="shell" ref={shellRef} aria-busy={isTransitioning}>
+      <div className={`shell${desktop.isDesktopMode ? ' shell--desktop' : ''}`} ref={shellRef} aria-busy={isTransitioning}>
+        {desktop.isDesktopMode ? <DesktopWorkspace
+          copy={{
+            ...copy.desktop,
+            today: copy.today, empty: copy.noScheduledTodos, loading: copy.loading,
+            edit: copy.edit, delete: copy.delete, add: copy.newTodoTitle,
+            addSubitem: copy.addSubitem, subitemPlaceholder: copy.subitemPlaceholder, removeSubitem: copy.removeSubitem,
+            titleLabel: copy.titlePlaceholder, summaryLabel: copy.summaryPlaceholder,
+            dateLabel: copy.dueDateLabel, contentLabel: copy.todoContentPlaceholder,
+            priorityLabel: copy.productivity.priorityLabel, priorities: copy.productivity.priorities,
+            saveStatus: copy.saveStatus, retrySave: copy.retrySave, cancel: copy.cancel,
+          }}
+          isAlwaysOnTop={desktop.isAlwaysOnTop}
+          isWindowChanging={desktop.isWindowChanging}
+          loading={loading}
+          saving={saving}
+          error={errorMessage}
+          monthLabel={desktop.monthLabel}
+          selectedDateTitle={desktop.selectedDateTitle}
+          weekdayLabels={desktop.weekdayLabels}
+          calendarCells={desktop.calendarCells}
+          todos={desktop.dateTodos}
+          quickTitle={quickTitle}
+          selectedId={selectedId}
+          isEditing={isEditing}
+          draft={draft}
+          saveStatus={saveStatus}
+          pendingSubitems={pendingSubitems}
+          editingSubitemId={editingSubitemId}
+          editingSubitemContent={editingSubitemContent}
+          onExit={() => void desktop.changeMode(false)}
+          onOpenSettings={transparency.open}
+          onToggleAlwaysOnTop={() => void desktop.toggleAlwaysOnTop()}
+          onShiftMonth={desktop.shiftMonth}
+          onSelectDate={(date) => void (async () => {
+            if (!(await flushAllEdits())) return;
+            clearSubitemEditingState();
+            setIsEditing(false);
+            desktop.selectDate(date);
+          })()}
+          onQuickTitleChange={setQuickTitle}
+          onCreateTodo={() => void handleCreateNewTodo(quickTitle, undefined, desktop.selectedDateKey)}
+          onEditTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsEditing(true); })}
+          onDeleteTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsDeleteConfirmOpen(true); })}
+          onToggleTodo={(todo) => void handleTodoCompletedToggle(todo)}
+          onDraftChange={setDraft}
+          onFinishEditing={() => void exitEditMode()}
+          onRetrySave={() => void flushCurrentTodo()}
+          onAddSubitem={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) handleAddSubitemInput(); })}
+          onEditSubitem={(todo, subitem) => void handleSelectTodo(todo).then((saved) => { if (saved) startEditingSubitem(subitem); })}
+          onDeleteSubitem={(todo, subitem) => void flushSubitems().then((saved) => { if (saved) void handleDeleteSubitem(subitem.id, todo.id); })}
+          onToggleSubitem={(subitem) => void handleToggleSubitemCompleted(subitem)}
+          onEditingSubitemChange={setEditingSubitemContent}
+          onCommitSubitem={() => void commitEditingSubitem()}
+          onCancelSubitem={cancelEditingSubitem}
+          onPendingSubitemChange={handlePendingSubitemChange}
+          onCommitPendingSubitem={(id) => void commitPendingSubitem(id)}
+          onRemovePendingSubitem={removePendingSubitem}
+        /> : <>
         <TodoSidebar
           mode={workspaceMode}
           remainingCountText={copy.remainingCount(todos.filter((item) => !item.isCompleted).length)}
@@ -445,6 +533,8 @@ function App() {
           noteCountText={copy.noteCount(notes.length)}
           copy={{
             setting: copy.setting,
+            desktopTitle: copy.desktop.title,
+            desktopDescription: copy.desktop.description,
             todoTab: copy.workspaceTabs.todos,
             noteTab: copy.workspaceTabs.notes,
             quickAddPlaceholder: copy.quickAddPlaceholder,
@@ -498,6 +588,7 @@ function App() {
           activeGroupId={activeGroupId}
           onModeChange={handleWorkspaceModeChange}
           onOpenSettings={() => openSettings('data')}
+          onOpenDesktopMode={() => void desktop.changeMode(true)}
           onQuickTitleChange={setQuickTitle}
           onQuickCreate={() => void handleCreateNewTodo()}
           onOpenCalendarBoard={openCalendarBoard}
@@ -643,7 +734,26 @@ function App() {
             onOpenNoteLink={openLinkedNote}
           />
         )}
+        </>}
       </div>
+
+      <DesktopSettingsModal
+        isOpen={desktop.isDesktopMode && transparency.isOpen}
+        value={transparency.value}
+        supported={desktopTransparencySupported}
+        saving={transparency.saving}
+        error={transparency.error}
+        copy={{
+          title: copy.desktop.settingsTitle, close: copy.close,
+          transparency: copy.desktop.transparency, hint: copy.desktop.transparencyHint,
+          opaque: copy.desktop.opaque, transparent: copy.desktop.transparent,
+          unsupported: copy.desktop.transparencyUnsupported,
+          saving: copy.saveStatus.saving, retry: copy.retrySave,
+        }}
+        onChange={transparency.changeValue}
+        onClose={() => void transparency.close()}
+        onRetry={() => void transparency.flush()}
+      />
 
       <GlobalSearchDialog
         isOpen={isGlobalSearchOpen}

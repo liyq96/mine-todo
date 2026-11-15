@@ -18,14 +18,138 @@ import (
 )
 
 type App struct {
-	mu                 sync.Mutex
-	ctx                context.Context
-	configManager      *config.Manager
-	storeManager       *store.Manager
-	frontendReady      bool
-	closeApproved      bool
-	openMarkdownDialog func(context.Context, runtime.OpenDialogOptions) (string, error)
-	saveMarkdownDialog func(context.Context, runtime.SaveDialogOptions) (string, error)
+	mu                      sync.Mutex
+	ctx                     context.Context
+	configManager           *config.Manager
+	storeManager            *store.Manager
+	frontendReady           bool
+	closeApproved           bool
+	desktopMode             bool
+	windowBeforeDesktop     windowBounds
+	applyWindowTransparency func(int) error
+	openMarkdownDialog      func(context.Context, runtime.OpenDialogOptions) (string, error)
+	saveMarkdownDialog      func(context.Context, runtime.SaveDialogOptions) (string, error)
+}
+
+type windowBounds struct {
+	width, height         int
+	x, y                  int
+	maximised, fullscreen bool
+}
+
+const desktopMinWidth = 360
+
+// SetDesktopMode switches the existing window so both layouts share one workspace.
+func (a *App) SetDesktopMode(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx == nil {
+		return errors.New("application context is unavailable")
+	}
+	if a.desktopMode == enabled {
+		return nil
+	}
+	ctx := a.ctx
+	if enabled {
+		width, height := runtime.WindowGetSize(ctx)
+		x, y := runtime.WindowGetPosition(ctx)
+		a.windowBeforeDesktop = windowBounds{width, height, x, y, runtime.WindowIsMaximised(ctx), runtime.WindowIsFullscreen(ctx)}
+		if a.windowBeforeDesktop.fullscreen {
+			runtime.WindowUnfullscreen(ctx)
+		}
+		if a.windowBeforeDesktop.maximised {
+			runtime.WindowUnmaximise(ctx)
+		}
+		runtime.WindowSetMinSize(ctx, desktopMinWidth, 560)
+		runtime.WindowSetSize(ctx, desktopMinWidth, 760)
+		if err := a.setWindowTransparency(a.configManager.Current().DesktopTransparency); err != nil {
+			a.restoreWorkspaceWindow(ctx)
+			return err
+		}
+	} else {
+		if err := a.setWindowTransparency(0); err != nil {
+			return err
+		}
+		a.restoreWorkspaceWindow(ctx)
+	}
+	a.desktopMode = enabled
+	return nil
+}
+
+func (a *App) restoreWorkspaceWindow(ctx context.Context) {
+	bounds := a.windowBeforeDesktop
+	if runtime.WindowIsFullscreen(ctx) {
+		runtime.WindowUnfullscreen(ctx)
+	}
+	if runtime.WindowIsMaximised(ctx) {
+		runtime.WindowUnmaximise(ctx)
+	}
+	runtime.WindowSetAlwaysOnTop(ctx, false)
+	runtime.WindowSetMinSize(ctx, 1080, 720)
+	runtime.WindowSetSize(ctx, max(1080, bounds.width), max(720, bounds.height))
+	runtime.WindowSetPosition(ctx, bounds.x, bounds.y)
+	if bounds.maximised {
+		runtime.WindowMaximise(ctx)
+	}
+	if bounds.fullscreen {
+		runtime.WindowFullscreen(ctx)
+	}
+}
+
+func (a *App) setWindowTransparency(value int) error {
+	if a.applyWindowTransparency != nil {
+		return a.applyWindowTransparency(value)
+	}
+	return setNativeWindowTransparency(value)
+}
+
+func (a *App) SetDesktopTransparency(value int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if value < 0 || value > 80 {
+		return errors.New("desktop transparency must be between 0 and 80")
+	}
+	if a.ctx == nil {
+		return errors.New("application context is unavailable")
+	}
+	if !a.desktopMode {
+		return errors.New("desktop mode is required")
+	}
+	return a.setWindowTransparency(value)
+}
+
+func (a *App) SaveDesktopTransparency(value int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if value < 0 || value > 80 {
+		return errors.New("desktop transparency must be between 0 and 80")
+	}
+	if a.ctx == nil {
+		return errors.New("application context is unavailable")
+	}
+	if !a.desktopMode {
+		return errors.New("desktop mode is required")
+	}
+	if err := a.setWindowTransparency(value); err != nil {
+		return err
+	}
+	if err := a.configManager.UpdateDesktopTransparency(value); err != nil {
+		return fmt.Errorf("save desktop transparency: %w", err)
+	}
+	return nil
+}
+
+func (a *App) SetWindowAlwaysOnTop(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx == nil {
+		return errors.New("application context is unavailable")
+	}
+	if !a.desktopMode {
+		return errors.New("desktop mode is required")
+	}
+	runtime.WindowSetAlwaysOnTop(a.ctx, enabled)
+	return nil
 }
 
 func NewApp() (*App, error) {
@@ -116,11 +240,12 @@ func (a *App) getBootstrap() (*BootstrapResponse, error) {
 
 	cfg := a.configManager.Current()
 	return &BootstrapResponse{
-		Config: *cfg,
-		Groups: groups,
-		Todos:  todos,
-		Notes:  notes,
-		Trash:  *trash,
+		Config:                       *cfg,
+		Groups:                       groups,
+		Todos:                        todos,
+		Notes:                        notes,
+		Trash:                        *trash,
+		DesktopTransparencySupported: windowTransparencySupported(),
 	}, nil
 }
 
@@ -615,9 +740,10 @@ func (a *App) SelectStorageDirectory() (string, error) {
 }
 
 type BootstrapResponse struct {
-	Config config.AppConfig `json:"config"`
-	Groups []store.Group    `json:"groups"`
-	Todos  []store.Todo     `json:"todos"`
-	Notes  []store.Note     `json:"notes"`
-	Trash  store.TrashData  `json:"trash"`
+	DesktopTransparencySupported bool             `json:"desktopTransparencySupported"`
+	Config                       config.AppConfig `json:"config"`
+	Groups                       []store.Group    `json:"groups"`
+	Todos                        []store.Todo     `json:"todos"`
+	Notes                        []store.Note     `json:"notes"`
+	Trash                        store.TrashData  `json:"trash"`
 }

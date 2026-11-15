@@ -19,6 +19,7 @@ export function useTodoWorkspace({
   suspended = false,
 }: UseTodoWorkspaceArgs) {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [desktopTransparencySupported, setDesktopTransparencySupported] = useState(false);
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [todos, setTodos] = useState<Todo[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -90,6 +91,7 @@ export function useTodoWorkspace({
     bootstrapVersionRef.current += 1;
     const previous = todosRef.current.find((item) => item.id === selectedIdRef.current);
     setConfig(data.config);
+    setDesktopTransparencySupported(data.desktopTransparencySupported);
     setGroups(data.groups);
     setTodos(data.todos);
     setNotes(data.notes);
@@ -156,7 +158,7 @@ export function useTodoWorkspace({
     setActiveGroupId(groupID);
   }
 
-  async function handleCreateTodo(title?: string, fallbackTitle?: string, groupID?: string) {
+  async function handleCreateTodo(title?: string, fallbackTitle?: string, groupID?: string, dueDate = '') {
     // React state updates do not block another event in the same tick.
     if (creatingTodoRef.current) return;
     creatingTodoRef.current = true;
@@ -173,7 +175,7 @@ export function useTodoWorkspace({
         title: nextTitle,
         summary: '',
         detailMarkdown: '',
-        dueDate: '',
+        dueDate,
         priority: 'q4',
         reminderAt: '',
         tags: [],
@@ -307,6 +309,8 @@ export function useTodoWorkspace({
   }
 
   return {
+    setConfig,
+    desktopTransparencySupported,
     saveStatus,
     flushCurrentTodo,
     config,

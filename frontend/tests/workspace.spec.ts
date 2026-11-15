@@ -16,6 +16,9 @@ type TestState = {
   markdownExports: Array<{ title: string; contentMarkdown: string }>;
   documentExports: Array<{ format: 'docx' | 'pdf'; title: string; contentMarkdown: string }>;
   delayMarkdownImport: boolean; releaseMarkdownImport: (() => void) | null;
+  desktopChanges: boolean[]; onTopChanges: boolean[]; failWindow: boolean;
+  transparencyPreviews: number[]; transparencySaves: number[]; windowTransparency: number;
+  delayTransparency: boolean; releaseTransparency: (() => void) | null; failTransparency: boolean;
 };
 declare global { interface Window { testState: TestState } }
 
@@ -25,7 +28,7 @@ async function fixture(page: Page, mode = '') {
     const base: Omit<Todo, 'id' | 'title'> = { groupId: 'default', summary: '', detailMarkdown: 'original todo body', isCompleted: false, dueDate: '', priority: 'q4', reminderAt: '', tags: [], noteIds: [], isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, subitems: [], createdAt: stamp, updatedAt: stamp };
     const noteBase: Omit<Note, 'id' | 'title'> = { contentMarkdown: 'original note body', tags: [], todoIds: [], internalLinks: [], isPinned: false, isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp };
     const state: TestState = window.testState = {
-      config: { language: 'zh-CN', storageDir: 'C:/source', dbPath: 'C:/source/todo.db' },
+      config: { language: 'zh-CN', storageDir: 'C:/source', dbPath: 'C:/source/todo.db', desktopTransparency: 0 },
       todos: [{ ...base, id: 'todo-a', title: '待办 A', reminderAt: ['reminder', 'permission'].includes(mode) ? '2000-01-01T00:00:00Z' : '' }, { ...base, id: 'todo-b', title: '待办 B' }],
       notes: [{ ...noteBase, id: 'note-a', title: '笔记 A' }, { ...noteBase, id: 'note-b', title: '笔记 B' }],
       todoWrites: [], noteWrites: [], delayNote: mode === 'note-delay', failSaves: mode === 'save-fail', releaseNote: null,
@@ -33,6 +36,9 @@ async function fixture(page: Page, mode = '') {
       delayStorage: mode === 'storage-delay', releaseStorage: null,
       markdownResult: 'ok', markdownImportCalls: 0, markdownExports: [], documentExports: [],
       delayMarkdownImport: mode === 'markdown-delay', releaseMarkdownImport: null,
+      desktopChanges: [], onTopChanges: [], failWindow: false,
+      transparencyPreviews: [], transparencySaves: [], windowTransparency: 0,
+      delayTransparency: false, releaseTransparency: null, failTransparency: false,
     };
     if (mode === 'links') {
       state.notes[0].contentMarkdown = '[[Old [A]]]';
@@ -44,9 +50,26 @@ async function fixture(page: Page, mode = '') {
       state.notes[0].todoIds = ['hidden-todo'];
       state.todos[0].noteIds = ['hidden-note'];
     }
-    if (mode === 'subitems') {
+    if (mode === 'subitems' || mode === 'desktop') {
       state.todos[0].subitems = ['子项一', '子项二'].map((content, index) => ({
         id: `sub-${index}`, todoId: 'todo-a', content, isCompleted: false, createdAt: stamp, updatedAt: stamp,
+      }));
+    }
+    if (mode === 'desktop' || mode === 'desktop-counts') {
+      state.todos[0].dueDate = '2026-11-15';
+      state.todos[1].dueDate = '2026-11-16';
+    }
+    if (mode === 'desktop-counts') {
+      state.todos[0].priority = 'q1';
+      state.todos[1].priority = 'q2';
+      state.todos[0].subitems = Array.from({ length: 5 }, (_, index) => ({
+        id: `sub-${index}`, todoId: 'todo-a', content: `子项 ${index + 1}`,
+        isCompleted: index === 4, createdAt: stamp, updatedAt: stamp,
+      }));
+      state.todos[1].isCompleted = true;
+      state.todos[1].subitems = Array.from({ length: 12 }, (_, index) => ({
+        id: `other-sub-${index}`, todoId: 'todo-b', content: `另一天子项 ${index + 1}`,
+        isCompleted: false, createdAt: stamp, updatedAt: stamp,
       }));
     }
     if (mode === 'priorities') {
@@ -67,12 +90,23 @@ async function fixture(page: Page, mode = '') {
       constructor(title: string) { if (state.notificationFails) throw new Error('delivery failed'); state.notifications.push(title); }
     }
     Object.defineProperty(window, 'Notification', { value: TestNotification, configurable: true });
-    const snapshot = () => structuredClone({ config: state.config, groups: [{ id: 'default', name: '默认分组', isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp }], todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: [], todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
+    const snapshot = () => structuredClone({ desktopTransparencySupported: true, config: state.config, groups: [{ id: 'default', name: '默认分组', isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp }], todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: [], todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
     Object.assign(window, {
       runtime: { EventsOnMultiple: (_: string, callback: () => void) => { state.closeHandler = callback; return () => { state.closeHandler = null; }; } },
       go: { main: { App: {
         FrontendReady: async () => { state.ready = true; },
         ConfirmClose: async () => { state.closed += 1; },
+        SetDesktopMode: async (enabled: boolean) => { if (state.failWindow) throw new Error('window failed'); state.desktopChanges.push(enabled); state.windowTransparency = enabled ? state.config.desktopTransparency : 0; },
+        SetWindowAlwaysOnTop: async (enabled: boolean) => { if (state.failWindow) throw new Error('window failed'); state.onTopChanges.push(enabled); },
+        SetDesktopTransparency: async (value: number) => {
+          if (state.failTransparency) throw new Error('transparency failed');
+          if (state.delayTransparency) { state.delayTransparency = false; await new Promise<void>(resolve => { state.releaseTransparency = resolve; }); }
+          state.transparencyPreviews.push(value); state.windowTransparency = value;
+        },
+        SaveDesktopTransparency: async (value: number) => {
+          if (state.failTransparency) throw new Error('transparency failed');
+          state.config.desktopTransparency = value; state.windowTransparency = value; state.transparencySaves.push(value);
+        },
         GetBootstrap: async () => snapshot(),
         UpdateLanguage: async (language: AppConfig['language']) => { state.config.language = language; return snapshot(); },
         UpdateTodo: async (input: TodoUpdate) => {
@@ -124,6 +158,12 @@ async function fixture(page: Page, mode = '') {
         DeleteNote: async (id: string) => { state.notes.find(n => n.id === id)!.isTrashed = true; },
         ToggleTodoCompleted: async (id: string) => { const todo = state.todos.find(t => t.id === id)!; todo.isCompleted = !todo.isCompleted; return structuredClone(todo); },
         CreateTodoSubitem: async (input: { todoId: string; content: string }) => { const todo = state.todos.find(t => t.id === input.todoId)!; todo.subitems.push({ ...input, id: `sub-${todo.subitems.length}`, isCompleted: false, createdAt: stamp, updatedAt: stamp }); return structuredClone(todo); },
+        UpdateTodoSubitem: async (input: { todoId: string; id: string; content: string }) => {
+          if (state.failSaves) throw new Error('save failed');
+          const todo = state.todos.find(t => t.id === input.todoId)!;
+          todo.subitems.find(s => s.id === input.id)!.content = input.content;
+          return structuredClone(todo);
+        },
         ToggleTodoSubitemCompleted: async (input: { todoId: string; id: string }) => {
           const todo = state.todos.find(t => t.id === input.todoId)!;
           const subitem = todo.subitems.find(s => s.id === input.id)!;
@@ -156,6 +196,227 @@ async function editNote(page: Page) {
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   return page.locator('.note-content-input');
 }
+
+test('desktop mode shows daily trees, edits both levels, pins and restores the workspace', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await fixture(page, 'desktop');
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await expect(page.locator('.desktop-workspace')).toBeVisible();
+  await page.setViewportSize({ width: 420, height: 760 });
+  await expect(page.locator('.desktop-tree__branch')).toHaveCount(1);
+  const first = page.locator('[data-todo-id="todo-a"]');
+  await expect(first.getByText('子项一', { exact: true })).toBeVisible();
+  await first.getByRole('button', { name: '收起子待办' }).click();
+  await expect(first.getByText('子项一', { exact: true })).toHaveCount(0);
+  await first.getByRole('button', { name: '展开子待办' }).click();
+  await first.getByRole('checkbox', { name: '标记完成: 子项一', exact: true }).check();
+  await expect(first.getByRole('checkbox', { name: '标记未完成: 子项一', exact: true })).toBeChecked();
+  await first.getByRole('button', { name: '子项二', exact: true }).click();
+  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('编辑后的子项');
+  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).press('Enter');
+  await expect(first.getByRole('button', { name: '编辑后的子项', exact: true })).toBeVisible();
+  await first.getByRole('button', { name: '添加子项', exact: true }).click();
+  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('新增的子项');
+  // Mode changes flush a subitem that has not been submitted with Enter.
+  await page.getByRole('button', { name: '置顶窗口', exact: true }).click();
+  await expect(page.getByRole('button', { name: '取消窗口置顶', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.screenshot({ path: testInfo.outputPath('desktop-tree.png') });
+  await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.todos[0].subitems.at(-1)?.content)).toBe('新增的子项');
+  await expect(page.locator('body')).not.toHaveClass('desktop-mode');
+  await page.setViewportSize({ width: 1080, height: 780 });
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.setViewportSize({ width: 360, height: 560 });
+  await first.getByRole('button', { name: '子项一', exact: true }).locator('..').getByRole('button', { name: '移除子项' }).click();
+  await expect(first.getByText('子项一', { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('desktop-minimum.png') });
+  expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: /^2026年11月16日/ }).click();
+  await expect(page.locator('.desktop-tree__branch')).toHaveCount(1);
+  await expect(page.locator('[data-todo-id="todo-b"]')).toBeVisible();
+  await page.getByRole('textbox', { name: '添加当天待办', exact: true }).fill('桌面新增');
+  await page.getByRole('button', { name: '新建待办', exact: true }).click();
+  await expect(page.locator('.desktop-editor')).toBeVisible();
+  await page.getByLabel('标题', { exact: true }).fill('桌面编辑后的标题');
+  await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面编辑后的标题');
+  expect(await page.evaluate(() => window.testState.todos.at(-1)?.dueDate)).toBe('2026-11-16');
+  const created = page.locator('[data-todo-id="todo-2"]');
+  const nextDayBadge = page.getByRole('button', { name: /^2026年11月16日/ }).locator('.desktop-calendar__badge');
+  await expect(nextDayBadge).toHaveText('2');
+  await expect(created.getByRole('img', { name: '优先级: 不紧急不重要', exact: true })).toBeVisible();
+  await created.getByRole('checkbox').check();
+  await expect(created.getByRole('checkbox')).toBeChecked();
+  await expect(nextDayBadge).toHaveText('1');
+  // Delete another row to verify the newly selected ID is used by confirmation.
+  await page.locator('[data-todo-id="todo-b"]').getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click();
+  await expect(page.locator('[data-todo-id="todo-b"]')).toHaveCount(0);
+  await expect(created).toBeVisible();
+  await expect(nextDayBadge).toHaveCount(0);
+  await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
+  expect(await page.evaluate(() => window.testState.desktopChanges)).toEqual([true, false, true, false]);
+  expect(await page.evaluate(() => window.testState.onTopChanges)).toEqual([true]);
+});
+
+test('desktop calendar counts only incomplete todos and shows todo priorities', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await fixture(page, 'desktop-counts');
+  await page.getByRole('button', { name: '日历看板 查看月视图和周视图' }).click();
+  const calendar = page.locator('.calendar-modal');
+  await calendar.screenshot({ path: testInfo.outputPath('normal-calendar-month-colors.png') });
+  await calendar.locator('.calendar-cell--day').filter({ has: page.locator('.calendar-cell__daynum').filter({ hasText: /^16$/ }) }).click();
+  await calendar.screenshot({ path: testInfo.outputPath('normal-calendar-other-selected-colors.png') });
+  await calendar.getByRole('button', { name: '周视图', exact: true }).click();
+  await calendar.screenshot({ path: testInfo.outputPath('normal-calendar-week-colors.png') });
+  await calendar.locator('.icon-button').click();
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.setViewportSize({ width: 360, height: 560 });
+  const expandedAgenda = await page.locator('.desktop-agenda').boundingBox();
+  await page.getByRole('button', { name: '收起日历', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: '展开日历', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.desktop-calendar__grid')).toBeHidden();
+  await expect(page.locator('[data-todo-id="todo-a"]')).toBeVisible();
+  const collapsedAgenda = await page.locator('.desktop-agenda').boundingBox();
+  expect(collapsedAgenda!.height).toBeGreaterThan(expandedAgenda!.height + 150);
+  await page.screenshot({ path: testInfo.outputPath('desktop-collapsed-calendar.png') });
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('button', { name: '收起日历', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.desktop-calendar__grid')).toBeVisible();
+  const day = (date: number) => page.getByRole('button', { name: new RegExp(`^2026年11月${date}日`) });
+  const badge = (date: number) => day(date).locator('.desktop-calendar__badge');
+  const first = page.locator('[data-todo-id="todo-a"]');
+  await expect(badge(15)).toHaveText('1');
+  await expect(day(15)).toHaveAccessibleName(/1 项未完成待办/);
+  await expect(first.getByRole('img', { name: '优先级: 紧急且重要', exact: true })).toBeVisible();
+  // Incomplete children do not contribute, even when their parent is completed.
+  await expect(badge(16)).toHaveCount(0);
+  await expect(badge(17)).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('desktop-pending-badges.png') });
+  await first.getByRole('checkbox', { name: '标记完成: 待办 A', exact: true }).check();
+  await expect(badge(15)).toHaveCount(0);
+  await expect(page.locator('.desktop-agenda__heading')).toContainText('1 / 1 已完成');
+  await first.getByRole('checkbox', { name: '标记完成: 子项 1', exact: true }).check();
+  await expect(badge(15)).toHaveCount(0);
+  await first.getByRole('checkbox', { name: '标记未完成: 待办 A', exact: true }).uncheck();
+  await expect(badge(15)).toHaveText('1');
+  await first.getByRole('button', { name: '添加子项', exact: true }).click();
+  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('计数新增子项');
+  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).press('Enter');
+  await expect(badge(15)).toHaveText('1');
+  await first.getByRole('button', { name: '子项 2', exact: true }).locator('..').getByRole('button', { name: '移除子项' }).click();
+  await expect(badge(15)).toHaveText('1');
+  await first.getByRole('button', { name: '编辑', exact: true }).click();
+  await page.getByLabel('待办日期', { exact: true }).fill('2026-11-17');
+  await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+  await expect(badge(15)).toHaveCount(0);
+  await expect(badge(17)).toHaveText('1');
+  await day(17).click();
+  await page.screenshot({ path: testInfo.outputPath('desktop-selected-date.png') });
+  for (let index = 0; index < 4; index += 1) {
+    await first.getByRole('checkbox', { checked: false }).first().check();
+  }
+  await expect(badge(17)).toHaveCount(0);
+  await expect(day(17)).toHaveAccessibleName(/0 项未完成待办/);
+  await expect(badge(16)).toHaveCount(0);
+  await day(16).click();
+  await expect(page.locator('[data-todo-id="todo-b"]').getByRole('img', { name: '优先级: 重要不紧急', exact: true })).toBeVisible();
+});
+
+test('desktop transparency supports dragging, latest-value preview, persistence and reset on exit', async ({ page }, testInfo) => {
+  await fixture(page, 'desktop');
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.setViewportSize({ width: 360, height: 760 });
+  const settings = page.getByRole('button', { name: '小窗设置', exact: true });
+  await settings.click();
+  const dialog = page.getByRole('dialog', { name: '小窗设置', exact: true });
+  const slider = dialog.getByRole('slider', { name: '透明度', exact: true });
+  await expect(slider).toHaveValue('0');
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + 8, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(slider).toHaveValue('40');
+  await expect.poll(() => page.evaluate(() => window.testState.windowTransparency)).toBe(40);
+  await page.screenshot({ path: testInfo.outputPath('desktop-transparency-settings.png') });
+  await expect.poll(() => page.evaluate(() => window.testState.config.desktopTransparency)).toBe(40);
+  await page.evaluate(() => { window.testState.delayTransparency = true; });
+  await slider.press('End');
+  await expect.poll(() => page.evaluate(() => Boolean(window.testState.releaseTransparency))).toBe(true);
+  await slider.press('Home');
+  await slider.press('ArrowRight');
+  await expect(slider).toHaveValue('1');
+  await page.evaluate(() => window.testState.releaseTransparency?.());
+  await expect.poll(() => page.evaluate(() => window.testState.windowTransparency)).toBe(1);
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.testState.config.desktopTransparency)).toBe(1);
+  await expect(settings).toBeFocused();
+  await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.windowTransparency)).toBe(0);
+  await page.setViewportSize({ width: 1080, height: 780 });
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.windowTransparency)).toBe(1);
+  await settings.click();
+  await expect(slider).toHaveValue('1');
+  await slider.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});
+
+test('desktop transparency failures can retry and native close drains pending adjustments', async ({ page }) => {
+  await fixture(page, 'desktop');
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.getByRole('button', { name: '小窗设置', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '小窗设置', exact: true });
+  const slider = dialog.getByRole('slider', { name: '透明度', exact: true });
+  await page.evaluate(() => { window.testState.failTransparency = true; });
+  await slider.press('End');
+  await expect(dialog.getByRole('alert')).toContainText('transparency failed');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => window.testState.config.desktopTransparency)).toBe(0);
+  await page.evaluate(() => { window.testState.failTransparency = false; });
+  await dialog.getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.config.desktopTransparency)).toBe(80);
+  await page.evaluate(() => { window.testState.delayTransparency = true; });
+  await slider.press('Home');
+  await expect.poll(() => page.evaluate(() => Boolean(window.testState.releaseTransparency))).toBe(true);
+  await page.evaluate(() => window.testState.closeHandler?.());
+  expect(await page.evaluate(() => window.testState.closed)).toBe(0);
+  await page.evaluate(() => window.testState.releaseTransparency?.());
+  await expect.poll(() => page.evaluate(() => window.testState.closed)).toBe(1);
+  expect(await page.evaluate(() => window.testState.config.desktopTransparency)).toBe(0);
+});
+
+test('desktop transitions preserve unsaved edits and recover from window and save errors', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await fixture(page, 'desktop');
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  await page.locator('.title-input').fill('切换前未保存的标题');
+  await page.evaluate(() => { window.testState.failSaves = true; });
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await expect(page.locator('.desktop-workspace')).toHaveCount(0);
+  await expect(page.locator('.error-banner')).toContainText('save failed');
+  expect(await page.evaluate(() => window.testState.desktopChanges)).toEqual([]);
+  await page.evaluate(() => { window.testState.failSaves = false; window.testState.failWindow = true; });
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await expect(page.locator('.error-banner')).toContainText('window failed');
+  await page.evaluate(() => { window.testState.failWindow = false; });
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await expect(page.locator('.desktop-workspace')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.testState.todos[0].title)).toBe('切换前未保存的标题');
+  await page.evaluate(() => { window.testState.failWindow = true; });
+  await page.getByRole('button', { name: '置顶窗口', exact: true }).click();
+  await expect(page.getByRole('button', { name: '置顶窗口', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
+  await expect(page.locator('.desktop-workspace')).toBeVisible();
+  await expect(page.locator('.error-banner')).toContainText('window failed');
+  await page.evaluate(() => { window.testState.failWindow = false; });
+  await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeVisible();
+});
 
 async function transferMarkdown(page: Page, action: 'import' | 'export') {
   await page.getByRole('button', { name: '导入/导出', exact: true }).click();

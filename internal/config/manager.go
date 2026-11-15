@@ -14,9 +14,10 @@ const (
 )
 
 type AppConfig struct {
-	StorageDir string `json:"storageDir"`
-	DBPath     string `json:"dbPath"`
-	Language   string `json:"language"`
+	StorageDir          string `json:"storageDir"`
+	DBPath              string `json:"dbPath"`
+	Language            string `json:"language"`
+	DesktopTransparency int    `json:"desktopTransparency"`
 }
 
 type Manager struct {
@@ -62,9 +63,10 @@ func (m *Manager) PrepareStorageDir(storageDir string) (*AppConfig, error) {
 		return nil, fmt.Errorf("resolve storage directory: %w", err)
 	}
 	cfg := &AppConfig{
-		StorageDir: storageDir,
-		DBPath:     filepath.Join(storageDir, "todo.db"),
-		Language:   normalizeLanguage(m.current.Language),
+		StorageDir:          storageDir,
+		DBPath:              filepath.Join(storageDir, "todo.db"),
+		Language:            normalizeLanguage(m.current.Language),
+		DesktopTransparency: m.current.DesktopTransparency,
 	}
 
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
@@ -84,11 +86,8 @@ func (m *Manager) CommitStorage(cfg *AppConfig) error {
 }
 
 func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
-	cfg := &AppConfig{
-		StorageDir: m.current.StorageDir,
-		DBPath:     m.current.DBPath,
-		Language:   normalizeLanguage(language),
-	}
+	cfg := m.Current()
+	cfg.Language = normalizeLanguage(language)
 
 	if err := m.persist(cfg); err != nil {
 		return nil, err
@@ -96,6 +95,19 @@ func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
 
 	m.current = cfg
 	return m.Current(), nil
+}
+
+func (m *Manager) UpdateDesktopTransparency(value int) error {
+	if value < 0 || value > 80 {
+		return fmt.Errorf("desktop transparency must be between 0 and 80")
+	}
+	cfg := m.Current()
+	cfg.DesktopTransparency = value
+	if err := m.persist(cfg); err != nil {
+		return err
+	}
+	m.current = cfg
+	return nil
 }
 
 func (m *Manager) loadOrCreate() (*AppConfig, error) {
@@ -106,6 +118,7 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 			return nil, fmt.Errorf("parse config: %w", err)
 		}
 		cfg.Language = normalizeLanguage(cfg.Language)
+		cfg.DesktopTransparency = max(0, min(80, cfg.DesktopTransparency))
 		if err := ensureStorageDir(cfg.StorageDir); err != nil {
 			return nil, err
 		}

@@ -31,6 +31,7 @@ export function useSubitemEditor({
   const committingSubitemsRef = useRef(new Map<string, Promise<boolean>>());
   const editingWriteRef = useRef<Promise<boolean> | null>(null);
   const deletingSubitemsRef = useRef(new Set<string>());
+  const togglingSubitemsRef = useRef(new Set<string>());
   const latest = useRef({ selectedId, pendingSubitems, editingSubitemId, editingSubitemContent, draft });
   latest.current = { selectedId, pendingSubitems, editingSubitemId, editingSubitemContent, draft };
 
@@ -140,9 +141,8 @@ export function useSubitemEditor({
     return true;
   }
 
-  async function handleDeleteSubitem(id: string) {
-    if (!selectedId || deletingSubitemsRef.current.has(id)) return;
-    const todoId = selectedId;
+  async function handleDeleteSubitem(id: string, todoId = selectedId) {
+    if (!todoId || deletingSubitemsRef.current.has(id)) return;
     deletingSubitemsRef.current.add(id);
     setSaving(true);
     try {
@@ -164,14 +164,14 @@ export function useSubitemEditor({
   }
 
   async function handleToggleSubitemCompleted(subitem: TodoSubitem) {
-    if (!selectedId) {
+    if (togglingSubitemsRef.current.has(subitem.id)) {
       return;
     }
-
+    togglingSubitemsRef.current.add(subitem.id);
     try {
       setSaving(true);
       const updated = await backend.toggleSubitemCompleted({
-        todoId: selectedId,
+        todoId: subitem.todoId,
         id: subitem.id,
       });
       syncUpdatedTodo(updated, true);
@@ -179,6 +179,7 @@ export function useSubitemEditor({
     } catch (err) {
       setError(readError(err, unknownErrorText));
     } finally {
+      togglingSubitemsRef.current.delete(subitem.id);
       setSaving(false);
     }
   }

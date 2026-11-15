@@ -7,6 +7,7 @@ import {
   IconClock,
   IconChevronRight,
   IconDots,
+  IconLayoutSidebarRightCollapse,
   IconFileText,
   IconFilter,
   IconFlag3,
@@ -30,6 +31,8 @@ import type { Note, Todo, TodoGroup, TodoPriority } from '../../types';
 
 type SidebarCopy = {
   setting: string;
+  desktopTitle: string;
+  desktopDescription: string;
   todoTab: string;
   noteTab: string;
   quickAddPlaceholder: string;
@@ -90,6 +93,7 @@ type TodoSidebarProps = {
   activeGroupId: string | null;
   onModeChange: (mode: WorkspaceMode) => void;
   onOpenSettings: () => void;
+  onOpenDesktopMode: () => void;
   onQuickTitleChange: (value: string) => void;
   onQuickCreate: () => void;
   onOpenCalendarBoard: () => void;
@@ -131,6 +135,7 @@ export function TodoSidebar({
   activeGroupId,
   onModeChange,
   onOpenSettings,
+  onOpenDesktopMode,
   onQuickTitleChange,
   onQuickCreate,
   onOpenCalendarBoard,
@@ -420,11 +425,18 @@ export function TodoSidebar({
             <kbd className="quick-entry__key" aria-hidden="true">↵</kbd>
           </div>
 
-          <button type="button" className={`calendar-entry ${isCalendarOpen ? 'is-active' : ''}`} onClick={onOpenCalendarBoard}>
-            <span className="calendar-entry__icon" aria-hidden="true"><IconCalendarMonth size={18} stroke={2} /></span>
-            <span className="calendar-entry__copy"><strong>{copy.calendarEntryTitle}</strong><span>{copy.calendarEntryDescription}</span></span>
-            <IconChevronRight className="calendar-entry__chevron" size={16} stroke={2} aria-hidden="true" />
-          </button>
+          <div className="sidebar-calendar-entries">
+            <button type="button" className={`calendar-entry ${isCalendarOpen ? 'is-active' : ''}`} onClick={onOpenCalendarBoard}>
+              <span className="calendar-entry__icon" aria-hidden="true"><IconCalendarMonth size={18} stroke={2} /></span>
+              <span className="calendar-entry__copy"><strong>{copy.calendarEntryTitle}</strong><span>{copy.calendarEntryDescription}</span></span>
+              <IconChevronRight className="calendar-entry__chevron" size={16} stroke={2} aria-hidden="true" />
+            </button>
+
+            <button type="button" className="calendar-entry desktop-entry" onClick={onOpenDesktopMode} disabled={loading || saving}>
+              <span className="calendar-entry__icon" aria-hidden="true"><IconLayoutSidebarRightCollapse size={18} stroke={2} /></span>
+              <span className="calendar-entry__copy"><strong>{copy.desktopTitle}</strong><span className="sr-only">{copy.desktopDescription}</span></span>
+            </button>
+          </div>
 
           <div className="group-panel">
             <div className="group-panel__header">
