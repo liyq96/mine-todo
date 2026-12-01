@@ -1,29 +1,52 @@
-import type { Todo, TodoDraft, TodoSubitem } from '../../types';
+import {
+  IconArchive,
+  IconEdit,
+  IconEye,
+  IconListCheck,
+  IconMinus,
+  IconPlus,
+  IconStar,
+  IconStarFilled,
+  IconTrash,
+} from '@tabler/icons-react';
+import { useMemo, useState } from 'react';
+import type { PendingSubitem, SaveStatus } from '../../appTypes';
+import type { Note, Todo, TodoDraft, TodoGroup, TodoSubitem } from '../../types';
+import { RelationPickerDialog } from '../relations/RelationPickerDialog';
+import { TodoProperties } from './TodoProperties';
+import type { TodoPropertiesCopy } from './TodoProperties';
+import { SaveIndicator } from '../_primitives/SaveIndicator';
 
-type PendingSubitem = { id: string; content: string };
-
-type SaveStatus = 'saved' | 'typing' | 'saving' | 'failed';
-
-type DetailCopy = {
+type DetailCopy = TodoPropertiesCopy & {
   blankTitle: string;
   blankDescription: string;
-  exitEdit: string;
+  preview: string;
   edit: string;
   delete: string;
   titlePlaceholder: string;
   summaryPlaceholder: string;
+  groupLabel: string;
   dueDateLabel: string;
   dueDateNone: string;
   clearDate: string;
-  markdown: string;
-  markdownPlaceholder: string;
+  contentPlaceholder: string;
   subitemsTitle: string;
-  deleteSelectedSubitems: string;
+  removeSubitem: string;
   addSubitem: string;
   subitemPlaceholder: string;
   emptySubitems: string;
   untitledTodo: string;
+  linkedNotesLabel: string;
+  relationSearchPlaceholder: string;
+  relationEmpty: string;
+  relationSelectedCount: (count: number) => string;
+  relationDone: string;
+  close: string;
+  untitledRelatedItem: string;
+  favorite: string;
+  archive: string;
   saveStatus: Record<SaveStatus, string>;
+  retrySave: string;
 };
 
 type TodoDetailPaneProps = {
@@ -34,21 +57,23 @@ type TodoDetailPaneProps = {
   saveStatus: SaveStatus;
   isEditing: boolean;
   saving: boolean;
+  isDeleting: boolean;
   draft: TodoDraft;
+  groups: TodoGroup[];
+  notes: Note[];
+  selectedGroupName: string;
   detailHTML: string;
   visibleSubitems: TodoSubitem[];
   pendingSubitems: PendingSubitem[];
-  selectedSubitemIds: string[];
   editingSubitemId: string | null;
   editingSubitemContent: string;
   onExitEditMode: () => void;
   onEnterEditMode: () => void;
   onRequestDelete: () => void;
+  onRetrySave: () => void;
   onDraftChange: (updater: (current: TodoDraft) => TodoDraft) => void;
-  onOpenDueDatePicker: () => void;
-  onDeleteSelectedSubitems: () => void;
+  onDeleteSubitem: (id: string) => void;
   onAddSubitemInput: () => void;
-  onToggleSubitemSelection: (id: string) => void;
   onStartEditingSubitem: (subitem: TodoSubitem) => void;
   onEditingSubitemContentChange: (value: string) => void;
   onCommitEditingSubitem: () => void;
@@ -69,21 +94,23 @@ export function TodoDetailPane({
   saveStatus,
   isEditing,
   saving,
+  isDeleting,
   draft,
+  groups,
+  notes,
+  selectedGroupName,
   detailHTML,
   visibleSubitems,
   pendingSubitems,
-  selectedSubitemIds,
   editingSubitemId,
   editingSubitemContent,
   onExitEditMode,
   onEnterEditMode,
   onRequestDelete,
+  onRetrySave,
   onDraftChange,
-  onOpenDueDatePicker,
-  onDeleteSelectedSubitems,
+  onDeleteSubitem,
   onAddSubitemInput,
-  onToggleSubitemSelection,
   onStartEditingSubitem,
   onEditingSubitemContentChange,
   onCommitEditingSubitem,
@@ -95,12 +122,47 @@ export function TodoDetailPane({
   formattedDraftDueDate,
   formattedSelectedDueDate,
 }: TodoDetailPaneProps) {
+  const [isRelationPickerOpen, setIsRelationPickerOpen] = useState(false);
+  const activeNoteIds = useMemo(() => draft.noteIds.filter((id) => notes.some((note) => note.id === id)), [draft.noteIds, notes]);
+  const activeGroupName = useMemo(
+    () => groups.find((group) => group.id === draft.groupId)?.name ?? selectedGroupName,
+    [draft.groupId, groups, selectedGroupName],
+  );
+
+  const relationItems = useMemo(() => notes
+    .filter((note) => !note.isArchived || draft.noteIds.includes(note.id))
+    .map((note) => ({
+      id: note.id,
+      title: note.title || copy.untitledRelatedItem,
+      description: note.contentMarkdown.replace(/\s+/g, ' ').trim().slice(0, 120) || undefined,
+      keywords: [note.contentMarkdown, ...note.tags].join('\n'),
+    })), [copy.untitledRelatedItem, draft.noteIds, notes]);
+
+  function renderRemoveButton(id: string, isPending = false) {
+    return (
+      <button
+        type="button"
+        className="subitem-remove-button"
+        aria-label={copy.removeSubitem}
+        title={copy.removeSubitem}
+        disabled={saving}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => isPending ? onRemovePendingSubitem(id) : onDeleteSubitem(id)}
+      >
+        <IconMinus size={16} stroke={2.4} aria-hidden="true" />
+      </button>
+    );
+  }
+
   return (
     <main className="detail-panel">
       {error ? <div className="error-banner">{error}</div> : null}
 
       {!selectedTodo ? (
-        <div className="blank-state">
+        <div className="todo-blank-state">
+          <span className="todo-blank-state__icon" aria-hidden="true">
+            <IconListCheck size={22} stroke={1.8} />
+          </span>
           <h2>{copy.blankTitle}</h2>
           <p>{copy.blankDescription}</p>
         </div>
@@ -109,70 +171,93 @@ export function TodoDetailPane({
           <div className="detail-toolbar">
             <span className="created-at">{createdAtText}</span>
             <div className="detail-toolbar__actions">
-              {isEditing ? <span className="save-hint">{copy.saveStatus[saveStatus]}</span> : null}
-              {isEditing ? (
-                <button type="button" className="topbar-link" onClick={onExitEditMode}>
-                  {copy.exitEdit}
-                </button>
-              ) : (
-                <button type="button" className="topbar-link" onClick={onEnterEditMode}>
+              {isEditing || saveStatus === 'failed' ? <SaveIndicator status={saveStatus} labels={copy.saveStatus} retryLabel={copy.retrySave} onRetry={onRetrySave} /> : null}
+              <button
+                type="button"
+                className={`todo-state-button ${draft.isFavorite ? 'is-active is-favorite' : ''}`}
+                onClick={() => onDraftChange((current) => ({ ...current, isFavorite: !current.isFavorite }))}
+                aria-label={copy.favorite}
+                title={copy.favorite}
+                aria-pressed={draft.isFavorite}
+              >
+                {draft.isFavorite ? <IconStarFilled size={15} aria-hidden="true" /> : <IconStar size={15} stroke={2} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                className={`todo-state-button ${draft.isArchived ? 'is-active' : ''}`}
+                onClick={() => onDraftChange((current) => ({ ...current, isArchived: !current.isArchived }))}
+                aria-label={copy.archive}
+                title={copy.archive}
+                aria-pressed={draft.isArchived}
+              >
+                <IconArchive size={15} stroke={2} aria-hidden="true" />
+              </button>
+              <div className="note-view-switch" aria-label={`${copy.edit} / ${copy.preview}`}>
+                <button
+                  type="button"
+                  className={`note-view-switch__button ${isEditing ? 'is-active' : ''}`}
+                  onClick={onEnterEditMode}
+                  aria-pressed={isEditing}
+                >
+                  <IconEdit size={14} stroke={2} aria-hidden="true" />
                   {copy.edit}
                 </button>
-              )}
-              <button type="button" className="topbar-link" onClick={onRequestDelete} disabled={saving}>
-                {copy.delete}
+                <button
+                  type="button"
+                  className={`note-view-switch__button ${!isEditing ? 'is-active' : ''}`}
+                  onClick={() => { if (isEditing) onExitEditMode(); }}
+                  aria-pressed={!isEditing}
+                >
+                  <IconEye size={14} stroke={2} aria-hidden="true" />
+                  {copy.preview}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="note-delete-button"
+                onClick={onRequestDelete}
+                disabled={isDeleting || saving}
+                title={copy.delete}
+                aria-label={copy.delete}
+              >
+                <IconTrash size={16} stroke={2} aria-hidden="true" />
               </button>
             </div>
           </div>
 
           {isEditing ? (
             <>
-              <section className="detail-section">
-                <input
-                  className="title-input"
-                  value={draft.title}
-                  onChange={(event) => onDraftChange((current) => ({ ...current, title: event.target.value }))}
-                  placeholder={copy.titlePlaceholder}
-                />
-                <textarea
-                  className="summary-input"
-                  rows={2}
-                  value={draft.summary}
-                  onChange={(event) => onDraftChange((current) => ({ ...current, summary: event.target.value }))}
-                  placeholder={copy.summaryPlaceholder}
-                />
-                <div className="detail-date-field">
-                  <span>{copy.dueDateLabel}</span>
-                  <div className="detail-date-picker-row">
-                    <button
-                      type="button"
-                      className="detail-date-picker"
-                      onClick={onOpenDueDatePicker}
-                    >
-                      <span className={`detail-date-picker__value ${draft.dueDate ? 'has-value' : ''}`}>
-                        <strong>{formattedDraftDueDate}</strong>
-                      </span>
-                      <span className="detail-date-picker__icon">▾</span>
-                    </button>
-                    {draft.dueDate ? (
-                      <button
-                        type="button"
-                        className="detail-date-picker__clear"
-                        onClick={() => onDraftChange((current) => ({ ...current, dueDate: '' }))}
-                        aria-label={copy.clearDate}
-                        title={copy.clearDate}
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </div>
+              <section className="detail-section todo-edit-section">
+                <div className="todo-edit-identity">
+                  <input
+                    className="title-input"
+                    value={draft.title}
+                    onChange={(event) => onDraftChange((current) => ({ ...current, title: event.target.value }))}
+                    placeholder={copy.titlePlaceholder}
+                  />
+                  <textarea
+                    className="summary-input"
+                    rows={2}
+                    value={draft.summary}
+                    onChange={(event) => onDraftChange((current) => ({ ...current, summary: event.target.value }))}
+                    placeholder={copy.summaryPlaceholder}
+                  />
                 </div>
+
+                <TodoProperties
+                  key={selectedTodo.id}
+                  linkedNoteCount={activeNoteIds.length}
+                  draft={draft}
+                  groups={groups}
+                  groupName={activeGroupName}
+                  dueDateText={formattedDraftDueDate}
+                  copy={copy}
+                  onDraftChange={onDraftChange}
+                  onOpenRelations={() => setIsRelationPickerOpen(true)}
+                />
               </section>
 
               <section className="detail-section">
-                <div className="detail-section__header">
-                  <h3>{copy.markdown}</h3>
-                </div>
                 <textarea
                   className="detail-textarea"
                   rows={18}
@@ -183,22 +268,15 @@ export function TodoDetailPane({
                       detailMarkdown: event.target.value,
                     }))
                   }
-                  placeholder={copy.markdownPlaceholder}
+                  placeholder={copy.contentPlaceholder}
+                  aria-label={copy.contentPlaceholder}
                 />
               </section>
 
               <section className="detail-section preview-section">
-                <div className="detail-section__header">
+                <div className="detail-section__header detail-section__header--subitems">
                   <h3>{copy.subitemsTitle}</h3>
                   <div className="subitems-toolbar">
-                    <button
-                      type="button"
-                      className="topbar-link"
-                      onClick={onDeleteSelectedSubitems}
-                      disabled={saving || selectedSubitemIds.length === 0}
-                    >
-                      {copy.deleteSelectedSubitems}
-                    </button>
                     <button
                       type="button"
                       className="subitem-add-button"
@@ -207,7 +285,7 @@ export function TodoDetailPane({
                       aria-label={copy.addSubitem}
                       title={copy.addSubitem}
                     >
-                      +
+                      <IconPlus size={16} stroke={2.4} />
                     </button>
                   </div>
                 </div>
@@ -218,27 +296,34 @@ export function TodoDetailPane({
                   ) : null}
 
                   {visibleSubitems.map((subitem) => {
-                    const isSelected = selectedSubitemIds.includes(subitem.id);
                     const isEditingSubitem = editingSubitemId === subitem.id;
 
                     return (
-                      <label
+                      <div
                         key={subitem.id}
-                        className={`subitem-row is-editing ${isSelected ? 'is-selected' : ''} ${subitem.isCompleted ? 'is-completed' : ''}`}
+                        className={`subitem-row is-editing ${subitem.isCompleted ? 'is-completed' : ''}`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => onToggleSubitemSelection(subitem.id)}
-                        />
-                        <span className="subitem-checkbox">{isSelected ? '✓' : ''}</span>
+                        <button
+                          type="button"
+                          className="subitem-toggle-button"
+                          aria-label={subitem.content}
+                          aria-pressed={subitem.isCompleted}
+                          disabled={saving}
+                          onClick={() => onToggleSubitemCompleted(subitem)}
+                        >
+                          <span className={`subitem-checkbox ${subitem.isCompleted ? 'is-checked' : ''}`} aria-hidden="true">{subitem.isCompleted ? '✓' : ''}</span>
+                        </button>
                         {isEditingSubitem ? (
                           <input
                             className="subitem-input"
                             value={editingSubitemContent}
                             onChange={(event) => onEditingSubitemContentChange(event.target.value)}
-                            onBlur={() => void onCommitEditingSubitem()}
+                            onBlur={(event) => {
+                              if (event.relatedTarget instanceof HTMLButtonElement && event.relatedTarget.classList.contains('subitem-remove-button') && event.currentTarget.parentElement?.contains(event.relatedTarget)) return;
+                              onCommitEditingSubitem();
+                            }}
                             onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                               if (event.key === 'Enter') {
                                 event.preventDefault();
                                 void onCommitEditingSubitem();
@@ -253,15 +338,13 @@ export function TodoDetailPane({
                           <button
                             type="button"
                             className="subitem-content-button"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              onStartEditingSubitem(subitem);
-                            }}
+                            onClick={() => onStartEditingSubitem(subitem)}
                           >
                             <span className="subitem-content">{subitem.content}</span>
                           </button>
                         )}
-                      </label>
+                        {renderRemoveButton(subitem.id)}
+                      </div>
                     );
                   })}
 
@@ -272,8 +355,12 @@ export function TodoDetailPane({
                         className="subitem-input"
                         value={item.content}
                         onChange={(event) => onPendingSubitemChange(item.id, event.target.value)}
-                        onBlur={() => void onCommitPendingSubitem(item.id)}
+                        onBlur={(event) => {
+                          if (event.relatedTarget instanceof HTMLButtonElement && event.relatedTarget.classList.contains('subitem-remove-button') && event.currentTarget.parentElement?.contains(event.relatedTarget)) return;
+                          onCommitPendingSubitem(item.id);
+                        }}
                         onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                           if (event.key === 'Enter') {
                             event.preventDefault();
                             void onCommitPendingSubitem(item.id);
@@ -285,6 +372,7 @@ export function TodoDetailPane({
                         placeholder={copy.subitemPlaceholder}
                         autoFocus={index === pendingSubitems.length - 1}
                       />
+                      {renderRemoveButton(item.id, true)}
                     </div>
                   ))}
                 </div>
@@ -297,8 +385,18 @@ export function TodoDetailPane({
                   <h1 className="detail-title">{selectedTodo.title || copy.untitledTodo}</h1>
                   {selectedTodo.summary ? <p className="detail-summary">{selectedTodo.summary}</p> : null}
                   <div className="detail-date-display">
+                    <span>{copy.groupLabel}</span>
+                    <strong>{selectedGroupName}</strong>
+                  </div>
+                  <div className="detail-date-display">
                     <span>{copy.dueDateLabel}</span>
                     <strong>{formattedSelectedDueDate}</strong>
+                  </div>
+                  <div className="detail-static__chips">
+                    <span className={`detail-priority-chip is-${selectedTodo.priority}`}>
+                      {copy.priorities[selectedTodo.priority]}
+                    </span>
+                    {selectedTodo.tags.map((tag) => <span key={tag}>#{tag}</span>)}
                   </div>
                 </div>
               </section>
@@ -316,23 +414,46 @@ export function TodoDetailPane({
                   {visibleSubitems.length === 0 ? <p className="subitems-empty">{copy.emptySubitems}</p> : null}
 
                   {visibleSubitems.map((subitem) => (
-                    <button
+                    <div
                       key={subitem.id}
-                      type="button"
                       className={`subitem-row is-view ${subitem.isCompleted ? 'is-completed' : ''}`}
-                      onClick={() => onToggleSubitemCompleted(subitem)}
-                      disabled={saving}
                     >
-                      <span className={`subitem-checkbox ${subitem.isCompleted ? 'is-checked' : ''}`}>
-                        {subitem.isCompleted ? '✓' : ''}
-                      </span>
-                      <span className="subitem-content">{subitem.content}</span>
-                    </button>
+                      <button
+                        type="button"
+                        className="subitem-complete-button"
+                        onClick={() => onToggleSubitemCompleted(subitem)}
+                        aria-pressed={subitem.isCompleted}
+                        disabled={saving}
+                      >
+                        <span className={`subitem-checkbox ${subitem.isCompleted ? 'is-checked' : ''}`}>
+                          {subitem.isCompleted ? '✓' : ''}
+                        </span>
+                        <span className="subitem-content">{subitem.content}</span>
+                      </button>
+                    </div>
                   ))}
                 </div>
               </section>
             </>
           )}
+          <RelationPickerDialog
+            isOpen={isRelationPickerOpen}
+            title={copy.linkedNotesLabel}
+            searchPlaceholder={copy.relationSearchPlaceholder}
+            emptyText={copy.relationEmpty}
+            selectedCountText={copy.relationSelectedCount(activeNoteIds.length)}
+            closeLabel={copy.close}
+            doneLabel={copy.relationDone}
+            items={relationItems}
+            selectedIds={activeNoteIds}
+            onToggle={(noteId) => onDraftChange((current) => ({
+              ...current,
+              noteIds: current.noteIds.includes(noteId)
+                ? current.noteIds.filter((id) => id !== noteId)
+                : [...current.noteIds, noteId],
+            }))}
+            onClose={() => setIsRelationPickerOpen(false)}
+          />
         </>
       )}
     </main>

@@ -12,6 +12,8 @@ frontend/node_modules/
 frontend/dist/
 frontend/package.json.md5
 frontend/wailsjs/
+frontend/test-results/
+frontend/playwright-report/
 
 # Wails build output
 build/*
@@ -28,12 +30,14 @@ tmp/
 *.db
 *.db-shm
 *.db-wal
+docs/other/
 
 # IDE and OS files
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
+AGENTS.md
 
 # Temporary or backup files
 *.orig

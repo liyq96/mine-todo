@@ -3,18 +3,74 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
+	"sync"
 
 	"mine-todo/internal/config"
 	"mine-todo/internal/store"
+	"mine-todo/internal/updater"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+type trayController interface {
+	Stop()
+	ActiveHotkey() string
+	ShowBalloon(title, body string) error
+}
+
 type App struct {
-	ctx           context.Context
-	configManager *config.Manager
-	storeManager  *store.Manager
+	mu                      sync.Mutex
+	ctx                     context.Context
+	configManager           *config.Manager
+	storeManager            *store.Manager
+	frontendReady           bool
+	closeApproved           bool
+	quitRequested           bool
+	desktopMode             bool
+	desktopAlwaysOnTop      bool
+	windowHidden            bool
+	trayAutoStart           bool
+	reminderAutoStart       bool
+	tray                    trayController
+	reminderStop            chan struct{}
+	reminded                map[string]struct{}
+	pendingReminders        []ReminderEvent
+	deliverReminder         func(ReminderEvent) error
+	windowShowFunc          func(context.Context)
+	windowHideFunc          func(context.Context)
+	windowAlwaysOnTopFunc   func(context.Context, bool)
+	windowIsForegroundFunc  func() bool
+	windowBringToFrontFunc  func()
+	windowBeforeDesktop     windowBounds
+	applyWindowTransparency func(int) error
+	openMarkdownDialog      func(context.Context, runtime.OpenDialogOptions) (string, error)
+	saveMarkdownDialog      func(context.Context, runtime.SaveDialogOptions) (string, error)
+	updaterClient           *updater.Client
+	latestUpdate            *updater.CheckResult
+	downloadedUpdatePath    string
+	updateCancel            context.CancelFunc
+	installUpdateFunc       func(currentExe, downloadedExe string, pid int) error
+}
+
+type windowBounds struct {
+	width, height         int
+	x, y                  int
+	maximised, fullscreen bool
+}
+
+type BootstrapResponse struct {
+	AppVersion                   string           `json:"appVersion"`
+	AppReleaseDate               string           `json:"appReleaseDate"`
+	DesktopTransparencySupported bool             `json:"desktopTransparencySupported"`
+	TraySupported                bool             `json:"traySupported"`
+	GlobalHotkey                 string           `json:"globalHotkey"`
+	Config                       config.AppConfig `json:"config"`
+	Groups                       []store.Group    `json:"groups"`
+	Todos                        []store.Todo     `json:"todos"`
+	Notes                        []store.Note     `json:"notes"`
+	Trash                        store.TrashData  `json:"trash"`
 }
 
 func NewApp() (*App, error) {
@@ -31,164 +87,222 @@ func NewApp() (*App, error) {
 	return &App{
 		configManager: cfgManager,
 		storeManager:  storeManager,
+		reminded:      make(map[string]struct{}),
+		updaterClient: updater.NewClient(updateRepo, updateFeedURL),
 	}, nil
 }
 
 func (a *App) startup(ctx context.Context) {
+	updater.CleanupOldBackup()
+
+	a.mu.Lock()
 	a.ctx = ctx
+	startTray := a.trayAutoStart
+	startReminders := a.reminderAutoStart
+	a.mu.Unlock()
+
+	if startTray {
+		if controller, err := startNativeTray(a); err == nil && controller != nil {
+			a.mu.Lock()
+			a.tray = controller
+			a.mu.Unlock()
+		}
+	}
+	if startReminders {
+		a.startReminderLoop()
+	}
 }
 
 func (a *App) beforeClose(_ context.Context) bool {
+	a.mu.Lock()
+	hideToTray := a.tray != nil && a.configManager.Current().MinimizeToTray && !a.quitRequested && !a.closeApproved
+	waitForSave := a.frontendReady && !a.closeApproved && a.ctx != nil
+	ctx := a.ctx
+	a.mu.Unlock()
+
+	if hideToTray && ctx != nil {
+		if waitForSave {
+			runtime.EventsEmit(ctx, "app:hide-requested")
+		} else {
+			_ = a.ConfirmHideToTray()
+		}
+		return true
+	}
+
+	if waitForSave {
+		runtime.EventsEmit(ctx, "app:close-requested")
+	}
+	return waitForSave
+}
+
+func (a *App) shutdown(_ context.Context) {
+	a.stopReminderLoop()
+	a.mu.Lock()
+	tray := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	if tray != nil {
+		tray.Stop()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	_ = a.storeManager.Close()
-	return false
+}
+
+func (a *App) FrontendReady() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.frontendReady = true
+}
+
+func (a *App) ConfirmClose() error {
+	a.mu.Lock()
+	if a.ctx == nil {
+		a.mu.Unlock()
+		return errors.New("application context is unavailable")
+	}
+	a.closeApproved = true
+	a.quitRequested = true
+	ctx := a.ctx
+	a.mu.Unlock()
+	runtime.Quit(ctx)
+	return nil
+}
+
+func (a *App) ConfirmHideToTray() error {
+	a.mu.Lock()
+	if a.ctx == nil {
+		a.mu.Unlock()
+		return errors.New("application context is unavailable")
+	}
+	ctx := a.ctx
+	hide := a.windowHideFunc
+	a.windowHidden = true
+	a.mu.Unlock()
+	if hide != nil {
+		hide(ctx)
+	} else {
+		runtime.WindowHide(ctx)
+	}
+	return nil
+}
+
+func (a *App) RequestQuit() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.quitRequested = true
+	ready := a.frontendReady
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	if ready {
+		runtime.EventsEmit(ctx, "app:close-requested")
+		return
+	}
+	runtime.Quit(ctx)
 }
 
 func (a *App) GetBootstrap() (*BootstrapResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.getBootstrap()
+}
+
+func (a *App) getBootstrap() (*BootstrapResponse, error) {
+	groups, err := a.storeManager.ListGroups()
+	if err != nil {
+		return nil, err
+	}
+
 	todos, err := a.storeManager.ListTodos()
+	if err != nil {
+		return nil, err
+	}
+
+	notes, err := a.storeManager.ListNotes()
+	if err != nil {
+		return nil, err
+	}
+
+	trash, err := a.storeManager.ListTrash()
 	if err != nil {
 		return nil, err
 	}
 
 	cfg := a.configManager.Current()
+	hotkey := defaultGlobalHotkeyLabel()
+	if a.tray != nil && a.tray.ActiveHotkey() != "" {
+		hotkey = a.tray.ActiveHotkey()
+	}
 	return &BootstrapResponse{
-		Config: *cfg,
-		Todos:  todos,
+		AppVersion:                   appVersion,
+		AppReleaseDate:               appReleaseDate,
+		Config:                       *cfg,
+		Groups:                       groups,
+		Todos:                        todos,
+		Notes:                        notes,
+		Trash:                        *trash,
+		DesktopTransparencySupported: windowTransparencySupported(),
+		TraySupported:                traySupported(),
+		GlobalHotkey:                 hotkey,
 	}, nil
 }
 
-func (a *App) ListTodos() ([]store.Todo, error) {
-	return a.storeManager.ListTodos()
-}
-
-func (a *App) CreateTodo(input store.CreateTodoInput) (*store.Todo, error) {
-	input.Title = strings.TrimSpace(input.Title)
-	input.DueDate = strings.TrimSpace(input.DueDate)
-	if input.Title == "" {
-		return nil, errors.New("title is required")
-	}
-	return a.storeManager.CreateTodo(input)
-}
-
-func (a *App) UpdateTodo(input store.UpdateTodoInput) (*store.Todo, error) {
-	if strings.TrimSpace(input.ID) == "" {
-		return nil, errors.New("todo id is required")
-	}
-	input.DueDate = strings.TrimSpace(input.DueDate)
-	if strings.TrimSpace(input.Title) == "" {
-		return nil, errors.New("title is required")
-	}
-	return a.storeManager.UpdateTodo(input)
-}
-
-func (a *App) DeleteTodo(id string) error {
-	if strings.TrimSpace(id) == "" {
-		return errors.New("todo id is required")
-	}
-	return a.storeManager.DeleteTodo(id)
-}
-
-func (a *App) ToggleTodoCompleted(id string) (*store.Todo, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("todo id is required")
-	}
-	return a.storeManager.ToggleTodoCompleted(id)
-}
-
-func (a *App) CreateTodoSubitem(input store.CreateTodoSubitemInput) (*store.Todo, error) {
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.Content = strings.TrimSpace(input.Content)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.Content == "" {
-		return nil, errors.New("subitem content is required")
-	}
-	return a.storeManager.CreateTodoSubitem(input)
-}
-
-func (a *App) DeleteTodoSubitems(input store.DeleteTodoSubitemsInput) (*store.Todo, error) {
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if len(input.IDs) == 0 {
-		return nil, errors.New("at least one subitem id is required")
-	}
-	return a.storeManager.DeleteTodoSubitems(input)
-}
-
-func (a *App) ToggleTodoSubitemCompleted(input store.ToggleTodoSubitemInput) (*store.Todo, error) {
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.ID = strings.TrimSpace(input.ID)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.ID == "" {
-		return nil, errors.New("subitem id is required")
-	}
-	return a.storeManager.ToggleTodoSubitemCompleted(input)
-}
-
-func (a *App) UpdateTodoSubitem(input store.UpdateTodoSubitemInput) (*store.Todo, error) {
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.ID = strings.TrimSpace(input.ID)
-	input.Content = strings.TrimSpace(input.Content)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.ID == "" {
-		return nil, errors.New("subitem id is required")
-	}
-	if input.Content == "" {
-		return nil, errors.New("subitem content is required")
-	}
-	return a.storeManager.UpdateTodoSubitem(input)
-}
-
 func (a *App) UpdateStorageDirectory(path string, copyData bool) (*BootstrapResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("storage directory is required")
 	}
 
-	cfg, err := a.configManager.UpdateStorageDir(path, copyData)
+	cfg, err := a.configManager.PrepareStorageDir(path)
 	if err != nil {
 		return nil, err
 	}
-
-	if err := a.storeManager.Switch(cfg); err != nil {
-		return nil, err
+	current := a.configManager.Current()
+	if source, err := os.Stat(current.DBPath); err == nil {
+		if target, err := os.Stat(cfg.DBPath); err == nil && os.SameFile(source, target) {
+			return a.getBootstrap()
+		}
 	}
-
-	todos, err := a.storeManager.ListTodos()
+	candidate, err := a.storeManager.PrepareSwitch(cfg, copyData)
 	if err != nil {
 		return nil, err
 	}
-
-	return &BootstrapResponse{
-		Config: *cfg,
-		Todos:  todos,
-	}, nil
+	if err := a.configManager.CommitStorage(cfg); err != nil {
+		_ = candidate.Close()
+		return nil, err
+	}
+	previous := a.storeManager
+	a.storeManager = candidate
+	a.pendingReminders = nil
+	_ = previous.Close()
+	return a.getBootstrap()
 }
 
 func (a *App) UpdateLanguage(language string) (*BootstrapResponse, error) {
-	cfg, err := a.configManager.UpdateLanguage(language)
-	if err != nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, err := a.configManager.UpdateLanguage(language); err != nil {
 		return nil, err
 	}
+	return a.getBootstrap()
+}
 
-	todos, err := a.storeManager.ListTodos()
-	if err != nil {
+func (a *App) UpdateMinimizeToTray(enabled bool) (*BootstrapResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, err := a.configManager.UpdateMinimizeToTray(enabled); err != nil {
 		return nil, err
 	}
-
-	return &BootstrapResponse{
-		Config: *cfg,
-		Todos:  todos,
-	}, nil
+	return a.getBootstrap()
 }
 
 func (a *App) SelectStorageDirectory() (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.ctx == nil {
 		return "", errors.New("application context is unavailable")
 	}
@@ -203,9 +317,4 @@ func (a *App) SelectStorageDirectory() (string, error) {
 	}
 
 	return strings.TrimSpace(selected), nil
-}
-
-type BootstrapResponse struct {
-	Config config.AppConfig `json:"config"`
-	Todos  []store.Todo     `json:"todos"`
 }

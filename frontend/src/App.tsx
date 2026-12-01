@@ -1,201 +1,371 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { useMemo, useState } from 'react';
-import { APP_INFO, messages } from './appMessages';
-import type { Locale } from './appTypes';
-import { CalendarModal } from './features/calendar/CalendarModal';
-import { DueDatePickerModal } from './features/calendar/DueDatePickerModal';
-import { SettingsModal } from './features/settings/SettingsModal';
-import { DeleteTodoConfirm } from './features/todos/DeleteTodoConfirm';
+import { flushSync } from 'react-dom';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { messages } from './appMessages';
+import type { Locale, WorkspaceMode } from './appTypes';
+import { DesktopWorkspace } from './features/desktop/DesktopWorkspace';
+import { NoteEditorPane } from './features/notes/NoteEditorPane';
 import { TodoDetailPane } from './features/todos/TodoDetailPane';
 import { TodoSidebar } from './features/todos/TodoSidebar';
-import { useSubitemEditor } from './hooks/useSubitemEditor';
-import { useTodoAutosave } from './hooks/useTodoAutosave';
+import { AppModals } from './features/workspace/AppModals';
+import type { TrashKind } from './features/workspace/AppModals';
+import { useAppUpdater } from './hooks/useAppUpdater';
+import { useBusyState } from './hooks/useBusyState';
 import { useCalendarState } from './hooks/useCalendarState';
+import { useCloseGuard } from './hooks/useCloseGuard';
+import { useDesktopMode } from './hooks/useDesktopMode';
+import { useDesktopTransparency } from './hooks/useDesktopTransparency';
+import { useNoteWorkspace } from './hooks/useNoteWorkspace';
 import { useSettingsController } from './hooks/useSettingsController';
+import { useSubitemEditor } from './hooks/useSubitemEditor';
+import { computeSnoozeTime, useTodoReminders } from './hooks/useTodoReminders';
 import { useTodoScrollSync } from './hooks/useTodoScrollSync';
 import { useTodoWorkspace } from './hooks/useTodoWorkspace';
-import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay, startOfMonth } from './lib/date';
-import type { Todo } from './types';
-
+import { useTrashActions } from './hooks/useTrashActions';
+import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
+import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay } from './lib/date';
+import { noteBacklinks, renderInternalNoteLinks } from './lib/productivity';
+import type { WorkspaceSearchResult } from './lib/productivity';
+import { backend } from './lib/wails';
+import type { ReminderEvent, Todo, TodoGroup } from './types';
 
 function App() {
-  const [saving, setSaving] = useState(false);
+  const { saving, setSaving, waitForIdle } = useBusyState();
+  const { saving: isTransitioning, setSaving: setIsTransitioning } = useBusyState();
+  const shellRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (shellRef.current) shellRef.current.inert = isTransitioning; }, [isTransitioning]);
   const [error, setError] = useState('');
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('todos');
+  const [isDeleteNoteConfirmOpen, setIsDeleteNoteConfirmOpen] = useState(false);
+  const [groupPendingDelete, setGroupPendingDelete] = useState<TodoGroup | null>(null);
+  const [deleteGroupTodos, setDeleteGroupTodos] = useState(false);
+  const [isTrashOpen, setIsTrashOpen] = useState(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [undoTrash, setUndoTrash] = useState<{ kind: TrashKind; id: string } | null>(null);
 
   const {
-    config,
-    todos,
-    selectedId,
-    draft,
-    loading,
-    quickTitle,
-    isEditing,
-    isDeleteConfirmOpen,
-    selectedTodo,
-    setDraft,
-    setQuickTitle,
-    setIsEditing,
-    setIsDeleteConfirmOpen,
-    applyBootstrap,
-    syncUpdatedTodo,
-    selectTodo,
-    handleCreateTodo,
-    handleDeleteTodo,
-    handleToggleCompleted,
+    config, setConfig, appVersion, appReleaseDate, desktopTransparencySupported, traySupported, saveStatus, flushCurrentTodo,
+    groups, todos, notes, trash, selectedId, activeGroupId, draft, loading,
+    isCreatingTodo, isDeletingTodo, togglingTodoIds, quickTitle, isEditing,
+    isDeleteConfirmOpen, selectedTodo, setDraft, setNotes, setTrash, setQuickTitle,
+    setIsEditing, setIsDeleteConfirmOpen, applyBootstrap, refreshBootstrap, syncUpdatedTodo,
+    selectTodo, selectGroup, handleCreateGroup, handleRenameGroup, handleDeleteGroup,
+    handleReorderGroups, handleReorderTodos, handleRescheduleTodo, handleSnoozeTodoReminder,
+    handleCreateTodo, handleDeleteTodo, handleToggleCompleted,
   } = useTodoWorkspace({
     unknownErrorText: messages['zh-CN'].unknownError as string,
+    suspended: isTransitioning,
     setSaving,
     setError,
   });
+
   const locale: Locale = config?.language ?? 'zh-CN';
   const copy = messages[locale];
-  const detailHTML = useMemo(() => {
-    const source = isEditing ? draft.detailMarkdown : selectedTodo?.detailMarkdown;
-    const html = marked.parse(source || '', { breaks: true }) as string;
-    return DOMPurify.sanitize(html);
-  }, [draft.detailMarkdown, isEditing, selectedTodo?.detailMarkdown]);
-  const {
-    isDueDatePickerOpen,
-    setIsDueDatePickerOpen,
-    dueDatePickerCursor,
-    setDueDatePickerCursor,
-    isCalendarOpen,
-    setIsCalendarOpen,
-    calendarView,
-    setCalendarView,
-    setCalendarCursor,
-    selectedCalendarDate,
-    setSelectedCalendarDate,
-    selectedDateTodos,
-    selectedDateTitle,
-    weekdayLabels,
-    dueDatePickerCells,
-    calendarCells,
-    openCalendarBoard: openCalendarState,
-    shiftCalendar,
-    openDueDatePicker,
-  } = useCalendarState(todos, locale, draft.dueDate);
-  const { registerTodoRef, requestScrollToTodo } = useTodoScrollSync(selectedId, todos);
-  const {
-    storageInput,
-    setStorageInput,
-    isSettingsOpen,
-    setIsSettingsOpen,
-    settingsTab,
-    setSettingsTab,
-    isDirectoryConfirmOpen,
-    setIsDirectoryConfirmOpen,
-    openSettings,
-    closeSettings,
-    handleRequestStorageDirChange,
-    handleConfirmStorageDir,
-    handleBrowseStorageDir,
-    handleChangeLanguage,
-  } = useSettingsController({
-    storageDir: config?.storageDir ?? '',
-    locale,
+  const errorMessage = error === 'database changed' ? copy.databaseChanged : error;
+
+  const transparency = useDesktopTransparency({
+    savedTransparency: config?.desktopTransparency ?? 0,
+    onSaved: (value) => setConfig((current) => current ? { ...current, desktopTransparency: value } : current),
     setSaving,
+    unknownErrorText: copy.unknownError as string,
+  });
+
+  const desktop = useDesktopMode({
+    todos, locale,
+    beforeChange: async () => {
+      if (!(await prepareWorkspaceChange())) return false;
+      clearSubitemEditingState();
+      setIsEditing(false);
+      setWorkspaceMode('todos');
+      setUndoTrash(null);
+      return true;
+    },
+    afterChange: () => setIsTransitioning(false),
     setError,
     unknownErrorText: copy.unknownError as string,
+  });
+
+  const { isEmptyingTrash, emptyTrashError, handleEmptyTrash, clearEmptyTrashError } = useTrashActions({
+    beforeUpdate: flushAllEdits,
+    setSaving,
+    unknownErrorText: copy.unknownError as string,
+    onUpdated: (data) => applyBootstrap(data, true),
+    onEmptied: () => setUndoTrash(null),
+  });
+
+  const {
+    selectedNote, selectedNoteId, noteDraft, noteSaveStatus, isNotePreview,
+    setNoteDraft, setIsNotePreview, selectNote, createNote, deleteNote,
+    flushCurrentNote, importMarkdown, exportDocument,
+  } = useNoteWorkspace({
+    databasePath: config?.dbPath ?? '',
+    suspended: isTransitioning || isDeleteNoteConfirmOpen,
+    notes, setNotes,
+    untitledNote: copy.untitledNote as string,
+    markdownErrors: copy.markdownErrors,
+    unknownErrorText: copy.unknownError as string,
+    setSaving, setError,
+    onSaved: refreshBootstrap,
+  });
+
+  const { activeReminders, dismissReminder } = useTodoReminders(
+    config?.dbPath ?? '', todos, copy.productivity.reminderBody,
+  );
+
+  const notePreviewHTML = useMemo(() => {
+    const source = renderInternalNoteLinks(noteDraft.contentMarkdown || '', notes, selectedNote?.internalLinks ?? []);
+    return DOMPurify.sanitize(marked.parse(source, { breaks: true }) as string);
+  }, [noteDraft.contentMarkdown, notes, selectedNote?.internalLinks]);
+
+  const selectedNoteBacklinks = useMemo(
+    () => selectedNote ? noteBacklinks(selectedNote, notes) : [],
+    [notes, selectedNote],
+  );
+
+  const selectedGroupName =
+    groups.find((group) => group.id === (isEditing ? draft.groupId : selectedTodo?.groupId))?.name ??
+    copy.sidebarGroup.defaultGroupName;
+
+  const detailHTML = useMemo(() => {
+    const source = isEditing ? draft.detailMarkdown : selectedTodo?.detailMarkdown;
+    return DOMPurify.sanitize(marked.parse(source || '', { breaks: true }) as string);
+  }, [draft.detailMarkdown, isEditing, selectedTodo?.detailMarkdown]);
+
+  const calendar = useCalendarState(todos, locale, draft.dueDate);
+  const { registerTodoRef, requestScrollToTodo } = useTodoScrollSync(selectedId, todos);
+
+  const sidebarTodos = useMemo(() => todos.map((todo) => todo.id === selectedId
+    ? { ...todo, priority: draft.priority }
+    : todo), [todos, selectedId, draft.priority]);
+
+  const settings = useSettingsController({
+    storageDir: config?.storageDir ?? '',
+    locale, setSaving, setError,
+    unknownErrorText: copy.unknownError as string,
+    existingDatabaseError: copy.targetDatabaseExists,
+    beforeChange: () => prepareWorkspaceChange(1),
+    afterChange: () => setIsTransitioning(false),
     applyBootstrap: (data) => {
       clearSubitemEditingState();
       applyBootstrap(data);
-      setSaveStatus('saved');
     },
   });
-  const { saveStatus, setSaveStatus } = useTodoAutosave({
-    selectedId,
-    selectedTodo,
-    draft,
-    isEditing,
-    setSaving,
-    setError,
+
+  const subitemEditor = useSubitemEditor({
+    selectedId, draft, selectedTodo, isEditing, setSaving, setError,
     unknownErrorText: copy.unknownError as string,
     syncUpdatedTodo,
   });
-  const {
-    visibleSubitems,
-    selectedSubitemIds,
-    pendingSubitems,
-    editingSubitemId,
-    editingSubitemContent,
-    setEditingSubitemContent,
-    clearSubitemEditingState,
-    handleAddSubitemInput,
-    handlePendingSubitemChange,
-    removePendingSubitem,
-    startEditingSubitem,
-    cancelEditingSubitem,
-    commitPendingSubitem,
-    commitEditingSubitem,
-    toggleSubitemSelection,
-    handleDeleteSelectedSubitems,
-    handleToggleSubitemCompleted,
-  } = useSubitemEditor({
-    selectedId,
-    draft,
-    selectedTodo,
-    isEditing,
-    setDraft,
-    setSaving,
-    setError,
+  const { flushSubitems, clearSubitemEditingState } = subitemEditor;
+
+  async function flushAllEdits() {
+    if (!(await flushSubitems())) return false;
+    if (!(await flushCurrentTodo())) return false;
+    if (!(await flushCurrentNote())) return false;
+    if (!(await transparency.flush())) return false;
+    return true;
+  }
+
+  async function prepareWorkspaceChange(maximumPending = 0) {
+    setIsTransitioning(true);
+    if (shellRef.current) shellRef.current.inert = true;
+    flushSync(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+    if (!(await flushAllEdits())) return false;
+    await waitForIdle(maximumPending);
+    flushSync(() => {});
+    return flushAllEdits();
+  }
+
+  const updater = useAppUpdater({
+    beforeInstall: () => prepareWorkspaceChange(),
+    afterInstallAttempt: () => setIsTransitioning(false),
     unknownErrorText: copy.unknownError as string,
-    syncUpdatedTodo,
   });
 
-  function exitEditMode() {
+  useCloseGuard({
+    prepare: () => prepareWorkspaceChange(),
+    finish: () => setIsTransitioning(false),
+    onError: setError,
+    errorText: copy.unknownError as string,
+  });
+
+  const isAnyModalOpen = isGlobalSearchOpen || settings.isSettingsOpen || calendar.isCalendarOpen
+    || calendar.isDueDatePickerOpen || isTrashOpen || isDeleteConfirmOpen || isDeleteNoteConfirmOpen
+    || groupPendingDelete !== null || transparency.isOpen;
+
+  useWorkspaceShortcuts({
+    isDesktopMode: desktop.isDesktopMode,
+    isModalOpen: isAnyModalOpen,
+    onToggleGlobalSearch: () => setIsGlobalSearchOpen((current) => !current),
+    onToggleDesktopMode: () => { if (!loading && !saving) void desktop.changeMode(!desktop.isDesktopMode); },
+    onToggleDesktopPin: () => { if (desktop.isDesktopMode && !desktop.isWindowChanging) void desktop.toggleAlwaysOnTop(); },
+    onCreatePrimary: () => {
+      if (desktop.isDesktopMode) {
+        void handleCreateNewTodo('', undefined, desktop.selectedDateKey);
+      } else if (workspaceMode === 'notes') {
+        void flushAllEdits().then((saved) => { if (saved) void createNote(); });
+      } else {
+        void handleCreateNewTodo('');
+      }
+    },
+    onToggleEditPreview: () => {
+      if (desktop.isDesktopMode) {
+        if (isEditing) {
+          void exitEditMode();
+        } else {
+          const target = desktop.dateTodos.find((item) => item.id === selectedId) ?? desktop.dateTodos[0];
+          if (target) void handleSelectTodo(target).then((saved) => { if (saved) setIsEditing(true); });
+        }
+        return;
+      }
+      if (workspaceMode === 'notes') {
+        if (!selectedNote) return;
+        if (!isNotePreview) {
+          void flushCurrentNote().then((saved) => { if (saved) setIsNotePreview(true); });
+        } else {
+          setIsNotePreview(false);
+        }
+        return;
+      }
+      if (!selectedTodo) return;
+      if (isEditing) void exitEditMode();
+      else setIsEditing(true);
+    },
+  });
+
+  async function handleWorkspaceModeChange(nextMode: WorkspaceMode) {
+    if (!(await flushAllEdits())) return false;
+    setWorkspaceMode(nextMode);
+    if (nextMode === 'notes') setIsNotePreview(true);
+    return true;
+  }
+
+  async function exitEditMode() {
+    if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
     setIsEditing(false);
-    setSaveStatus('saved');
   }
 
-  function requestDeleteTodo() {
-    if (!selectedId) {
-      return;
-    }
-    setIsDeleteConfirmOpen(true);
-  }
-
-  function handleSelectTodo(todo: Todo) {
+  async function handleSelectTodo(todo: Todo) {
+    if (!(await flushSubitems())) return false;
+    if (!(await selectTodo(todo))) return false;
     clearSubitemEditingState();
-    selectTodo(todo);
-    setSaveStatus('saved');
+    return true;
   }
 
-  async function handleCreateNewTodo() {
+  async function handleCreateNewTodo(title = quickTitle, groupID?: string, dueDate = '') {
+    if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
-    await handleCreateTodo(quickTitle, copy.newTodoTitle as string);
-    setSaveStatus('saved');
+    await handleCreateTodo(title, copy.newTodoTitle as string, groupID, dueDate);
   }
 
   async function handleConfirmDeleteTodo() {
-    await handleDeleteTodo();
+    if (!(await flushAllEdits())) return;
+    const deletedID = selectedId;
+    const deleted = await handleDeleteTodo();
+    if (deleted && deletedID) setUndoTrash({ kind: 'todo', id: deletedID });
+    if (deleted) clearSubitemEditingState();
+  }
+
+  async function confirmDeleteGroup() {
+    if (!groupPendingDelete) return;
+    if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
-    setSaveStatus('saved');
+    const deletedID = groupPendingDelete.id;
+    const deleted = await handleDeleteGroup(deletedID, deleteGroupTodos);
+    if (!deleted) return;
+    setUndoTrash({ kind: 'group', id: deletedID });
+    setGroupPendingDelete(null);
+    setDeleteGroupTodos(false);
   }
 
-  async function handleTodoCompletedToggle(todo: Todo) {
-    await handleToggleCompleted(todo);
-    setSaveStatus('saved');
+  async function restoreTrashItem(kind: TrashKind, id: string) {
+    if (!(await flushAllEdits())) return;
+    try {
+      setSaving(true);
+      const data = kind === 'todo' ? await backend.restoreTodo(id)
+        : kind === 'note' ? await backend.restoreNote(id)
+          : await backend.restoreGroup(id);
+      applyBootstrap(data);
+      setUndoTrash(null);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.unknownError as string);
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function openCalendarBoard() {
+  async function purgeTrashItem(kind: TrashKind, id: string) {
+    if (!(await flushAllEdits())) return;
+    try {
+      setSaving(true);
+      const data = kind === 'todo' ? await backend.purgeTodo(id)
+        : kind === 'note' ? await backend.purgeNote(id)
+          : await backend.purgeGroup(id);
+      applyBootstrap(data);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.unknownError as string);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function openGlobalSearchResult(result: WorkspaceSearchResult) {
+    if (!(await flushAllEdits())) return;
+    setIsGlobalSearchOpen(false);
+    calendar.setIsCalendarOpen(false);
+    calendar.setIsDueDatePickerOpen(false);
+    setIsTrashOpen(false);
+    setIsDeleteConfirmOpen(false);
+    setIsDeleteNoteConfirmOpen(false);
+    setGroupPendingDelete(null);
+    settings.closeSettings();
+    if (result.kind === 'todo') {
+      if (!(await handleWorkspaceModeChange('todos'))) return;
+      await handleSelectTodo(result.item);
+      requestScrollToTodo(result.item.id);
+      return;
+    }
+    if (!(await handleWorkspaceModeChange('notes'))) return;
+    await selectNote(result.item);
+  }
+
+  async function openCalendarBoard() {
+    if (!(await flushAllEdits())) return;
     setIsEditing(false);
     clearSubitemEditingState();
-    openCalendarState();
+    calendar.openCalendarBoard();
   }
 
-  function openTodoFromCalendar(todo: Todo) {
+  async function openReminderTodo(todoId: string) {
+    const todo = todos.find((item) => item.id === todoId);
+    if (!todo) return;
+    if (desktop.isDesktopMode) {
+      const due = parseDateKey(todo.dueDate);
+      if (due) desktop.selectDate(due);
+      await handleSelectTodo(todo);
+      return;
+    }
+    if (!(await handleWorkspaceModeChange('todos'))) return;
+    await handleSelectTodo(todo);
     requestScrollToTodo(todo.id);
-    handleSelectTodo(todo);
-    setIsCalendarOpen(false);
   }
 
-  function applyDueDate(value: string) {
-    setDraft((current) => ({ ...current, dueDate: value }));
-    setIsDueDatePickerOpen(false);
+  async function handleSnoozeReminder(reminder: ReminderEvent, minutes: number) {
+    const nextTime = computeSnoozeTime(minutes);
+    const ok = await handleSnoozeTodoReminder(reminder.todoId, nextTime);
+    if (ok) dismissReminder(reminder.todoId, reminder.reminderAt);
   }
+
+  async function handleCompleteReminder(reminder: ReminderEvent) {
+    const target = todos.find((item) => item.id === reminder.todoId);
+    if (target && !target.isCompleted) await handleToggleCompleted(target);
+    dismissReminder(reminder.todoId, reminder.reminderAt);
+  }
+
   const createdAtText = useMemo(
     () => (selectedTodo ? formatCreatedAt(selectedTodo.createdAt, locale, copy) : ''),
     [copy, locale, selectedTodo],
@@ -203,200 +373,411 @@ function App() {
 
   return (
     <>
-      <div className="shell">
-        <TodoSidebar
-          remainingCountText={copy.remainingCount(todos.filter((item) => !item.isCompleted).length)}
-          totalCountText={copy.totalCount(todos.length)}
-          copy={{
-            setting: copy.setting,
-            quickAddPlaceholder: copy.quickAddPlaceholder,
-            calendarEntryTitle: copy.calendarEntryTitle,
-            calendarEntryDescription: copy.calendarEntryDescription,
-            loading: copy.loading,
-            emptyTodos: copy.emptyTodos,
-            untitledTodo: copy.untitledTodo,
-            noSummary: copy.noSummary,
-          }}
-          quickTitle={quickTitle}
-          isCalendarOpen={isCalendarOpen}
-          loading={loading}
-          todos={todos}
-          selectedId={selectedId}
-          onOpenSettings={() => openSettings('data')}
-          onQuickTitleChange={setQuickTitle}
-          onQuickCreate={() => void handleCreateNewTodo()}
-          onOpenCalendarBoard={openCalendarBoard}
-          onRegisterTodoRef={registerTodoRef}
-          onSelectTodo={handleSelectTodo}
-          onToggleCompleted={(todo) => void handleTodoCompletedToggle(todo)}
-        />
+      <div className={`shell${desktop.isDesktopMode ? ' shell--desktop' : ''}`} ref={shellRef} aria-busy={isTransitioning}>
+        {desktop.isDesktopMode ? (
+          <DesktopWorkspace
+            copy={{
+              ...copy.desktop,
+              today: copy.today, empty: copy.noScheduledTodos, loading: copy.loading,
+              edit: copy.edit, delete: copy.delete, add: copy.newTodoTitle,
+              addSubitem: copy.addSubitem, subitemPlaceholder: copy.subitemPlaceholder, removeSubitem: copy.removeSubitem,
+              titleLabel: copy.titlePlaceholder, summaryLabel: copy.summaryPlaceholder,
+              dateLabel: copy.dueDateLabel, contentLabel: copy.todoContentPlaceholder,
+              priorityLabel: copy.productivity.priorityLabel, priorities: copy.productivity.priorities,
+              saveStatus: copy.saveStatus, retrySave: copy.retrySave, cancel: copy.cancel,
+            }}
+            isAlwaysOnTop={desktop.isAlwaysOnTop}
+            isWindowChanging={desktop.isWindowChanging}
+            loading={loading}
+            saving={saving}
+            error={errorMessage}
+            monthLabel={desktop.monthLabel}
+            selectedDateTitle={desktop.selectedDateTitle}
+            weekdayLabels={desktop.weekdayLabels}
+            calendarCells={desktop.calendarCells}
+            todos={desktop.dateTodos}
+            quickTitle={quickTitle}
+            selectedId={selectedId}
+            isEditing={isEditing}
+            draft={draft}
+            saveStatus={saveStatus}
+            pendingSubitems={subitemEditor.pendingSubitems}
+            editingSubitemId={subitemEditor.editingSubitemId}
+            editingSubitemContent={subitemEditor.editingSubitemContent}
+            onExit={() => void desktop.changeMode(false)}
+            onOpenSettings={transparency.open}
+            onToggleAlwaysOnTop={() => void desktop.toggleAlwaysOnTop()}
+            onShiftMonth={desktop.shiftMonth}
+            onSelectDate={(date) => void (async () => {
+              if (!(await flushAllEdits())) return;
+              clearSubitemEditingState();
+              setIsEditing(false);
+              desktop.selectDate(date);
+            })()}
+            onQuickTitleChange={setQuickTitle}
+            onCreateTodo={() => void handleCreateNewTodo(quickTitle, undefined, desktop.selectedDateKey)}
+            onEditTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsEditing(true); })}
+            onDeleteTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsDeleteConfirmOpen(true); })}
+            onToggleTodo={(todo) => void handleToggleCompleted(todo)}
+            onDraftChange={setDraft}
+            onFinishEditing={() => void exitEditMode()}
+            onRetrySave={() => void flushCurrentTodo()}
+            onAddSubitem={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.handleAddSubitemInput(); })}
+            onEditSubitem={(todo, subitem) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.startEditingSubitem(subitem); })}
+            onDeleteSubitem={(todo, subitem) => void flushSubitems().then((saved) => { if (saved) void subitemEditor.handleDeleteSubitem(subitem.id, todo.id); })}
+            onToggleSubitem={(subitem) => void subitemEditor.handleToggleSubitemCompleted(subitem)}
+            onEditingSubitemChange={subitemEditor.setEditingSubitemContent}
+            onCommitSubitem={() => void subitemEditor.commitEditingSubitem()}
+            onCancelSubitem={subitemEditor.cancelEditingSubitem}
+            onPendingSubitemChange={subitemEditor.handlePendingSubitemChange}
+            onCommitPendingSubitem={(id) => void subitemEditor.commitPendingSubitem(id)}
+            onRemovePendingSubitem={subitemEditor.removePendingSubitem}
+          />
+        ) : (
+          <>
+            <TodoSidebar
+              mode={workspaceMode}
+              remainingCountText={copy.remainingCount(todos.filter((item) => !item.isCompleted).length)}
+              totalCountText={copy.totalCount(todos.length)}
+              noteCountText={copy.noteCount(notes.length)}
+              copy={{
+                setting: copy.setting,
+                desktopTitle: copy.desktop.title,
+                desktopDescription: copy.desktop.description,
+                todoTab: copy.workspaceTabs.todos,
+                noteTab: copy.workspaceTabs.notes,
+                quickAddPlaceholder: copy.quickAddPlaceholder,
+                calendarEntryTitle: copy.calendarEntryTitle,
+                calendarEntryDescription: copy.calendarEntryDescription,
+                loading: copy.loading,
+                emptyTodos: copy.emptyTodos,
+                untitledTodo: copy.untitledTodo,
+                groupsTitle: copy.sidebarGroup.groupsTitle,
+                addGroup: copy.sidebarGroup.addGroup,
+                addGroupPlaceholder: copy.sidebarGroup.addGroupPlaceholder,
+                createMenuTitle: copy.sidebarGroup.createMenuTitle,
+                createTodo: copy.sidebarGroup.createTodo,
+                emptyGroup: copy.sidebarGroup.emptyGroup,
+                renameGroup: copy.sidebarGroup.renameGroup,
+                deleteGroup: copy.sidebarGroup.deleteGroup,
+                defaultGroupName: copy.sidebarGroup.defaultGroupName,
+                notesTitle: copy.notesTitle,
+                newNote: copy.newNote,
+                emptyNotes: copy.emptyNotes,
+                untitledNote: copy.untitledNote,
+                emptyNotePreview: copy.emptyNotePreview,
+                filterTitle: copy.productivity.filterTitle,
+                filterViews: copy.productivity.filterViews,
+                filterScope: copy.productivity.filterScope,
+                clearFilters: copy.productivity.clearFilters,
+                tagsTitle: copy.productivity.tagsTitle,
+                allTags: copy.productivity.allTags,
+                allPriorities: copy.productivity.allPriorities,
+                smartViews: copy.productivity.smartViews,
+                activeNotes: copy.productivity.activeNotes,
+                favoriteNotes: copy.productivity.favoriteNotes,
+                archivedNotes: copy.productivity.archivedNotes,
+                priorityLabel: copy.productivity.priorityLabel,
+                priorities: copy.productivity.priorities,
+                pin: copy.productivity.pin,
+                favorite: copy.productivity.favorite,
+                trash: copy.productivity.trash,
+              }}
+              quickTitle={quickTitle}
+              isCalendarOpen={calendar.isCalendarOpen}
+              loading={loading}
+              isCreatingTodo={isCreatingTodo}
+              togglingTodoIds={togglingTodoIds}
+              saving={saving}
+              groups={groups}
+              todos={sidebarTodos}
+              notes={notes}
+              selectedId={selectedId}
+              selectedNoteId={selectedNoteId}
+              activeGroupId={activeGroupId}
+              onModeChange={handleWorkspaceModeChange}
+              onOpenSettings={() => settings.openSettings('data')}
+              onOpenDesktopMode={() => void desktop.changeMode(true)}
+              onQuickTitleChange={setQuickTitle}
+              onQuickCreate={() => void handleCreateNewTodo()}
+              onOpenCalendarBoard={openCalendarBoard}
+              onRegisterTodoRef={registerTodoRef}
+              onSelectTodo={handleSelectTodo}
+              onSelectNote={(note) => void selectNote(note)}
+              onCreateNote={() => void flushAllEdits().then((saved) => { if (saved) void createNote(); })}
+              onSelectGroup={selectGroup}
+              onToggleCompleted={(todo) => void handleToggleCompleted(todo)}
+              onCreateGroup={(name) => void handleCreateGroup(name)}
+              onCreateTodo={(groupID) => void handleCreateNewTodo('', groupID)}
+              onRenameGroup={(id, name) => void handleRenameGroup(id, name)}
+              onReorderGroups={(ids) => void handleReorderGroups(ids)}
+              onReorderTodos={(groupID, ids) => void handleReorderTodos(groupID, ids)}
+              onRequestDeleteGroup={(group) => { setGroupPendingDelete(group); setDeleteGroupTodos(false); }}
+              onOpenTrash={() => { clearEmptyTrashError(); setIsTrashOpen(true); }}
+            />
 
-        <TodoDetailPane
-          error={error}
-          selectedTodo={selectedTodo}
-          copy={{
-            blankTitle: copy.blankTitle,
-            blankDescription: copy.blankDescription,
-            exitEdit: copy.exitEdit,
-            edit: copy.edit,
-            delete: copy.delete,
-            titlePlaceholder: copy.titlePlaceholder,
-            summaryPlaceholder: copy.summaryPlaceholder,
-            dueDateLabel: copy.dueDateLabel,
-            dueDateNone: copy.dueDateNone,
-            clearDate: copy.clearDate,
-            markdown: copy.markdown,
-            markdownPlaceholder: copy.markdownPlaceholder,
-            subitemsTitle: copy.subitemsTitle,
-            deleteSelectedSubitems: copy.deleteSelectedSubitems,
-            addSubitem: copy.addSubitem,
-            subitemPlaceholder: copy.subitemPlaceholder,
-            emptySubitems: copy.emptySubitems,
-            untitledTodo: copy.untitledTodo,
-            saveStatus: copy.saveStatus,
-          }}
-          createdAtText={createdAtText}
-          saveStatus={saveStatus}
-          isEditing={isEditing}
-          saving={saving}
-          draft={draft}
-          detailHTML={detailHTML}
-          visibleSubitems={visibleSubitems}
-          pendingSubitems={pendingSubitems}
-          selectedSubitemIds={selectedSubitemIds}
-          editingSubitemId={editingSubitemId}
-          editingSubitemContent={editingSubitemContent}
-          onExitEditMode={exitEditMode}
-          onEnterEditMode={() => setIsEditing(true)}
-          onRequestDelete={requestDeleteTodo}
-          onDraftChange={(updater) => setDraft(updater)}
-          onOpenDueDatePicker={openDueDatePicker}
-          onDeleteSelectedSubitems={() => void handleDeleteSelectedSubitems()}
-          onAddSubitemInput={handleAddSubitemInput}
-          onToggleSubitemSelection={toggleSubitemSelection}
-          onStartEditingSubitem={startEditingSubitem}
-          onEditingSubitemContentChange={setEditingSubitemContent}
-          onCommitEditingSubitem={() => void commitEditingSubitem()}
-          onCancelEditingSubitem={cancelEditingSubitem}
-          onPendingSubitemChange={handlePendingSubitemChange}
-          onCommitPendingSubitem={(id) => void commitPendingSubitem(id)}
-          onRemovePendingSubitem={removePendingSubitem}
-          onToggleSubitemCompleted={(subitem) => void handleToggleSubitemCompleted(subitem)}
-          formattedDraftDueDate={draft.dueDate ? formatDueDate(draft.dueDate, locale) : copy.dueDateNone}
-          formattedSelectedDueDate={selectedTodo?.dueDate ? formatDueDate(selectedTodo.dueDate, locale) : copy.dueDateNone}
-        />
+            {workspaceMode === 'todos' ? (
+              <TodoDetailPane
+                error={errorMessage}
+                selectedTodo={selectedTodo}
+                copy={{
+                  blankTitle: copy.blankTitle,
+                  blankDescription: copy.blankDescription,
+                  preview: copy.previewNote,
+                  edit: copy.edit,
+                  delete: copy.delete,
+                  titlePlaceholder: copy.titlePlaceholder,
+                  summaryPlaceholder: copy.summaryPlaceholder,
+                  groupLabel: copy.groupDetail.groupLabel,
+                  dueDateLabel: copy.dueDateLabel,
+                  dueDateNone: copy.dueDateNone,
+                  clearDate: copy.clearDate,
+                  contentPlaceholder: copy.todoContentPlaceholder,
+                  subitemsTitle: copy.subitemsTitle,
+                  removeSubitem: copy.removeSubitem,
+                  addSubitem: copy.addSubitem,
+                  subitemPlaceholder: copy.subitemPlaceholder,
+                  emptySubitems: copy.emptySubitems,
+                  untitledTodo: copy.untitledTodo,
+                  priorityLabel: copy.productivity.priorityLabel,
+                  priorities: copy.productivity.priorities,
+                  scheduleLabel: copy.productivity.scheduleLabel,
+                  scheduleDescription: copy.productivity.scheduleDescription,
+                  clearSchedule: copy.productivity.clearSchedule,
+                  applySchedule: copy.productivity.applySchedule,
+                  cancel: copy.cancel,
+                  reminderLabel: copy.productivity.reminderLabel,
+                  tagsLabel: copy.productivity.tagsLabel,
+                  tagInputPlaceholder: copy.productivity.tagInputPlaceholder,
+                  removeTag: copy.productivity.removeTag,
+                  linkedNotesLabel: copy.productivity.linkedNotesLabel,
+                  relationSearchPlaceholder: copy.productivity.searchLinkedNotes,
+                  relationEmpty: copy.productivity.noLinkableNotes,
+                  relationSelectedCount: copy.productivity.linkedCount,
+                  relationDone: copy.productivity.relationDone,
+                  close: copy.close,
+                  untitledRelatedItem: copy.untitledNote,
+                  favorite: copy.productivity.favorite,
+                  archive: copy.productivity.archive,
+                  saveStatus: copy.saveStatus,
+                  retrySave: copy.retrySave,
+                }}
+                createdAtText={createdAtText}
+                saveStatus={saveStatus}
+                onRetrySave={() => void flushCurrentTodo()}
+                isEditing={isEditing}
+                saving={saving}
+                draft={draft}
+                isDeleting={isDeletingTodo}
+                groups={groups}
+                notes={notes}
+                selectedGroupName={selectedGroupName}
+                detailHTML={detailHTML}
+                visibleSubitems={subitemEditor.visibleSubitems}
+                pendingSubitems={subitemEditor.pendingSubitems}
+                editingSubitemId={subitemEditor.editingSubitemId}
+                editingSubitemContent={subitemEditor.editingSubitemContent}
+                onExitEditMode={exitEditMode}
+                onEnterEditMode={() => setIsEditing(true)}
+                onRequestDelete={() => { if (selectedId) setIsDeleteConfirmOpen(true); }}
+                onDraftChange={(updater) => setDraft(updater)}
+                onDeleteSubitem={(id) => void subitemEditor.handleDeleteSubitem(id)}
+                onAddSubitemInput={subitemEditor.handleAddSubitemInput}
+                onStartEditingSubitem={subitemEditor.startEditingSubitem}
+                onEditingSubitemContentChange={subitemEditor.setEditingSubitemContent}
+                onCommitEditingSubitem={() => void subitemEditor.commitEditingSubitem()}
+                onCancelEditingSubitem={subitemEditor.cancelEditingSubitem}
+                onPendingSubitemChange={subitemEditor.handlePendingSubitemChange}
+                onCommitPendingSubitem={(id) => void subitemEditor.commitPendingSubitem(id)}
+                onRemovePendingSubitem={subitemEditor.removePendingSubitem}
+                onToggleSubitemCompleted={(subitem) => void subitemEditor.handleToggleSubitemCompleted(subitem)}
+                formattedDraftDueDate={draft.dueDate ? formatDueDate(draft.dueDate, locale) : copy.dueDateNone}
+                formattedSelectedDueDate={selectedTodo?.dueDate ? formatDueDate(selectedTodo.dueDate, locale) : copy.dueDateNone}
+              />
+            ) : (
+              <NoteEditorPane
+                error={errorMessage}
+                selectedNote={selectedNote}
+                todos={todos}
+                backlinks={selectedNoteBacklinks}
+                draft={noteDraft}
+                saveStatus={noteSaveStatus}
+                onRetrySave={() => void flushCurrentNote()}
+                isPreview={isNotePreview}
+                saving={saving}
+                previewHTML={notePreviewHTML}
+                locale={locale}
+                copy={{
+                  blankTitle: copy.noteBlankTitle,
+                  blankDescription: copy.noteBlankDescription,
+                  createNote: copy.newNote,
+                  titlePlaceholder: copy.noteTitlePlaceholder,
+                  contentPlaceholder: copy.noteContentPlaceholder,
+                  editMode: copy.editNote,
+                  previewMode: copy.previewNote,
+                  deleteNote: copy.deleteNote,
+                  transfer: { ...copy.noteTransfer, importMarkdown: copy.importMarkdown, exportMarkdown: copy.exportMarkdown },
+                  characterCount: copy.noteCharacterCount,
+                  updatedAt: copy.noteUpdatedAt,
+                  tagsLabel: copy.productivity.tagsLabel,
+                  tagInputPlaceholder: copy.productivity.tagInputPlaceholder,
+                  removeTag: copy.productivity.removeTag,
+                  linkedTodosLabel: copy.productivity.linkedTodosLabel,
+                  relationSearchPlaceholder: copy.productivity.searchLinkedTodos,
+                  relationEmpty: copy.productivity.noLinkableTodos,
+                  relationSelectedCount: copy.productivity.linkedCount,
+                  relationDone: copy.productivity.relationDone,
+                  close: copy.close,
+                  untitledRelatedItem: copy.untitledTodo,
+                  backlinksLabel: copy.productivity.backlinksLabel,
+                  pin: copy.productivity.pin,
+                  favorite: copy.productivity.favorite,
+                  archive: copy.productivity.archive,
+                  saveStatus: copy.saveStatus,
+                  retrySave: copy.retrySave,
+                }}
+                onDraftChange={setNoteDraft}
+                onExportDocument={(format) => void exportDocument(format)}
+                onImportMarkdown={() => void importMarkdown()}
+                onPreviewChange={setIsNotePreview}
+                onCreateNote={() => void flushAllEdits().then((saved) => { if (saved) void createNote(); })}
+                onRequestDelete={() => setIsDeleteNoteConfirmOpen(true)}
+                onSelectTodo={async (todo) => {
+                  if (!(await handleWorkspaceModeChange('todos'))) return;
+                  await handleSelectTodo(todo);
+                }}
+                onSelectNote={(note) => void selectNote(note)}
+                onOpenNoteLink={async (noteID) => {
+                  const note = notes.find((item) => item.id === noteID);
+                  if (!note || !(await handleWorkspaceModeChange('notes'))) return;
+                  await selectNote(note);
+                }}
+              />
+            )}
+          </>
+        )}
       </div>
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        copy={{
-          settingsTitle: copy.settingsTitle,
-          close: copy.close,
-          tabs: copy.tabs,
-          dataTitle: copy.dataTitle,
-          dataDescription: copy.dataDescription,
-          directoryLabel: copy.directoryLabel,
-          chooseDirectory: copy.chooseDirectory,
-          cancel: copy.cancel,
-          saveDirectory: copy.saveDirectory,
-          languageTitle: copy.languageTitle,
-          languageDescription: copy.languageDescription,
-          languageLabel: copy.languageLabel,
-          aboutTitle: copy.aboutTitle,
-          aboutDescription: copy.aboutDescription,
-          projectName: copy.projectName,
-          version: copy.version,
-          releaseDate: copy.releaseDate,
-          loading: copy.loading,
-          switchDirectoryTitle: copy.switchDirectoryTitle,
-          switchDirectoryDescription: copy.switchDirectoryDescription,
-          switchDirectoryCopy: copy.switchDirectoryCopy,
-          switchDirectoryCopyHint: copy.switchDirectoryCopyHint,
-          switchDirectoryFresh: copy.switchDirectoryFresh,
-          switchDirectoryFreshHint: copy.switchDirectoryFreshHint,
-          languageOptions: copy.languageOptions,
-        }}
+      <AppModals
+        copy={copy}
         locale={locale}
-        settingsTab={settingsTab}
+        errorMessage={errorMessage}
+        saving={saving}
+        isDeletingTodo={isDeletingTodo}
         config={config}
-        storageInput={storageInput}
-        saving={saving}
-        isDirectoryConfirmOpen={isDirectoryConfirmOpen}
-        appInfo={APP_INFO}
-        onClose={closeSettings}
-        onTabChange={setSettingsTab}
-        onBrowseStorageDir={() => void handleBrowseStorageDir()}
-        onRequestStorageDirChange={handleRequestStorageDirChange}
-        onChangeLanguage={(language) => void handleChangeLanguage(language)}
-        onCloseDirectoryConfirm={() => setIsDirectoryConfirmOpen(false)}
-        onConfirmStorageDir={(mode) => void handleConfirmStorageDir(mode)}
-      />
-
-      <DeleteTodoConfirm
-        isOpen={isDeleteConfirmOpen}
-        title={copy.confirmDeleteTitle}
-        description={copy.confirmDeleteDescription}
-        cancelLabel={copy.cancel}
-        confirmLabel={copy.confirmDeleteAction}
-        saving={saving}
-        onClose={() => setIsDeleteConfirmOpen(false)}
-        onConfirm={() => void handleConfirmDeleteTodo()}
-      />
-
-      <DueDatePickerModal
-        isOpen={isDueDatePickerOpen}
-        title={copy.chooseDate}
-        monthLabel={new Intl.DateTimeFormat(locale, {
-          year: 'numeric',
-          month: 'long',
-        }).format(dueDatePickerCursor)}
-        todayLabel={copy.today}
-        clearLabel={copy.clearDate}
-        cancelLabel={copy.cancel}
-        closeLabel={copy.close}
-        weekdayLabels={weekdayLabels}
-        cells={dueDatePickerCells}
-        onClose={() => setIsDueDatePickerOpen(false)}
-        onPreviousMonth={() => setDueDatePickerCursor((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}
-        onToday={() => setDueDatePickerCursor(startOfMonth(new Date()))}
-        onNextMonth={() => setDueDatePickerCursor((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}
-        onPickDate={applyDueDate}
-        onClear={() => applyDueDate('')}
-      />
-
-      <CalendarModal
-        isOpen={isCalendarOpen}
-        copy={{
-          title: copy.calendarTitle,
-          monthView: copy.monthView,
-          weekView: copy.weekView,
-          today: copy.today,
-          close: copy.close,
-          untitledTodo: copy.untitledTodo,
-          noSummary: copy.noSummary,
-          noScheduledTodos: copy.noScheduledTodos,
+        appVersion={appVersion}
+        appReleaseDate={appReleaseDate}
+        traySupported={traySupported}
+        updater={{
+          status: updater.status,
+          result: updater.result,
+          progress: updater.progress,
+          error: updater.error,
+          onCheck: () => void updater.checkForUpdate(),
+          onDownload: () => void updater.downloadUpdate(),
+          onCancelDownload: updater.cancelDownload,
+          onInstall: () => void updater.installUpdate(),
+          onOpenReleasePage: updater.openReleasePage,
         }}
-        view={calendarView}
-        weekdayLabels={weekdayLabels}
-        selectedDateTitle={selectedDateTitle}
-        selectedDateTodos={selectedDateTodos}
-        cells={calendarCells}
-        onClose={() => setIsCalendarOpen(false)}
-        onViewChange={setCalendarView}
-        onPrevious={() => shiftCalendar(-1)}
-        onToday={() => {
-          const today = startOfDay(new Date());
-          setCalendarCursor(today);
-          setSelectedCalendarDate(today);
+        desktopTransparencySupported={desktopTransparencySupported}
+        isDesktopMode={desktop.isDesktopMode}
+        todos={todos}
+        notes={notes}
+        trash={trash}
+        transparency={transparency}
+        isGlobalSearchOpen={isGlobalSearchOpen}
+        onCloseGlobalSearch={() => setIsGlobalSearchOpen(false)}
+        onOpenGlobalSearchResult={(result) => void openGlobalSearchResult(result)}
+        settings={{
+          isOpen: settings.isSettingsOpen,
+          tab: settings.settingsTab,
+          storageInput: settings.storageInput,
+          isDirectoryConfirmOpen: settings.isDirectoryConfirmOpen,
+          onClose: settings.closeSettings,
+          onTabChange: settings.setSettingsTab,
+          onBrowseStorageDir: () => void settings.handleBrowseStorageDir(),
+          onRequestStorageDirChange: settings.handleRequestStorageDirChange,
+          onChangeLanguage: (language) => void settings.handleChangeLanguage(language),
+          onToggleMinimizeToTray: (enabled) => void settings.handleToggleMinimizeToTray(enabled),
+          onCloseDirectoryConfirm: () => settings.setIsDirectoryConfirmOpen(false),
+          onConfirmStorageDir: (mode) => void settings.handleConfirmStorageDir(mode),
         }}
-        onNext={() => shiftCalendar(1)}
-        onSelectDate={(key) => {
-          const nextDate = parseDateKey(key);
-          if (nextDate) {
-            setSelectedCalendarDate(nextDate);
+        isDeleteConfirmOpen={isDeleteConfirmOpen}
+        onCloseDeleteTodo={() => setIsDeleteConfirmOpen(false)}
+        onConfirmDeleteTodo={() => void handleConfirmDeleteTodo()}
+        isDeleteNoteConfirmOpen={isDeleteNoteConfirmOpen}
+        onCloseDeleteNote={() => setIsDeleteNoteConfirmOpen(false)}
+        onConfirmDeleteNote={() => void (async () => {
+          if (!(await flushAllEdits())) return;
+          const deletedNote = selectedNote;
+          if (!(await deleteNote())) return;
+          setIsDeleteNoteConfirmOpen(false);
+          if (deletedNote) {
+            setUndoTrash({ kind: 'note', id: deletedNote.id });
+            setTrash((current) => ({ ...current, notes: [...current.notes.filter((note) => note.id !== deletedNote.id), {
+              ...deletedNote, isTrashed: true, trashedAt: new Date().toISOString(),
+            }] }));
           }
+          try { await refreshBootstrap(); } catch { /* Keep the successful local deletion and trash entry. */ }
+        })()}
+        groupPendingDelete={groupPendingDelete}
+        deleteGroupTodos={deleteGroupTodos}
+        onDeleteGroupTodosChange={setDeleteGroupTodos}
+        onCloseDeleteGroup={() => { setGroupPendingDelete(null); setDeleteGroupTodos(false); }}
+        onConfirmDeleteGroup={() => void confirmDeleteGroup()}
+        isTrashOpen={isTrashOpen}
+        isEmptyingTrash={isEmptyingTrash}
+        emptyTrashError={emptyTrashError}
+        onCloseTrash={() => setIsTrashOpen(false)}
+        onRestoreTrash={(kind, id) => void restoreTrashItem(kind, id)}
+        onPurgeTrash={(kind, id) => void purgeTrashItem(kind, id)}
+        onEmptyTrash={handleEmptyTrash}
+        undoTrash={undoTrash}
+        onDismissUndo={() => setUndoTrash(null)}
+        reminders={activeReminders}
+        onOpenReminderTodo={(todoId) => void openReminderTodo(todoId)}
+        onSnoozeReminder={(reminder, minutes) => void handleSnoozeReminder(reminder, minutes)}
+        onCompleteReminder={(reminder) => void handleCompleteReminder(reminder)}
+        onDismissReminder={(reminder) => dismissReminder(reminder.todoId, reminder.reminderAt)}
+        dueDatePicker={{
+          isOpen: calendar.isDueDatePickerOpen,
+          cursor: calendar.dueDatePickerCursor,
+          weekdayLabels: calendar.weekdayLabels,
+          cells: calendar.dueDatePickerCells,
+          onClose: () => calendar.setIsDueDatePickerOpen(false),
+          onCursorChange: calendar.setDueDatePickerCursor,
+          onPickDate: (value) => { setDraft((current) => ({ ...current, dueDate: value })); calendar.setIsDueDatePickerOpen(false); },
         }}
-        onOpenTodo={openTodoFromCalendar}
+        calendar={{
+          isOpen: calendar.isCalendarOpen,
+          view: calendar.calendarView,
+          periodLabel: calendar.calendarPeriodLabel,
+          weekdayLabels: calendar.weekdayLabels,
+          selectedDateTitle: calendar.selectedDateTitle,
+          selectedDateTodos: calendar.selectedDateTodos,
+          cells: calendar.calendarCells,
+          onClose: () => calendar.setIsCalendarOpen(false),
+          onViewChange: calendar.setCalendarView,
+          onShift: calendar.shiftCalendar,
+          onToday: () => {
+            const today = startOfDay(new Date());
+            calendar.setCalendarCursor(today);
+            calendar.setSelectedCalendarDate(today);
+          },
+          onSelectDate: calendar.setSelectedCalendarDate,
+          onOpenTodo: async (todo) => {
+            if (!(await handleSelectTodo(todo))) return;
+            requestScrollToTodo(todo.id);
+            calendar.setIsCalendarOpen(false);
+          },
+          onRescheduleTodo: (todoId, targetDateKey) => void (async () => {
+            const updated = await handleRescheduleTodo(todoId, targetDateKey);
+            if (updated) {
+              const nextDate = parseDateKey(targetDateKey);
+              if (nextDate) calendar.setSelectedCalendarDate(startOfDay(nextDate));
+            }
+          })(),
+        }}
       />
     </>
   );

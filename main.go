@@ -17,6 +17,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("create app: %v", err)
 	}
+	app.trayAutoStart = true
+	app.reminderAutoStart = true
 
 	err = wails.Run(&options.App{
 		Title:            "Mine ToDo",
@@ -30,6 +32,7 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 255, G: 255, B: 255, A: 1},
 		OnStartup:        app.startup,
 		OnBeforeClose:    app.beforeClose,
+		OnShutdown:       app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

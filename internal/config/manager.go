@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const (
@@ -13,9 +15,11 @@ const (
 )
 
 type AppConfig struct {
-	StorageDir string `json:"storageDir"`
-	DBPath     string `json:"dbPath"`
-	Language   string `json:"language"`
+	StorageDir          string `json:"storageDir"`
+	DBPath              string `json:"dbPath"`
+	Language            string `json:"language"`
+	DesktopTransparency int    `json:"desktopTransparency"`
+	MinimizeToTray      bool   `json:"minimizeToTray"`
 }
 
 type Manager struct {
@@ -52,21 +56,42 @@ func (m *Manager) Current() *AppConfig {
 	return &copyValue
 }
 
-func (m *Manager) UpdateStorageDir(storageDir string, copyData bool) (*AppConfig, error) {
+func (m *Manager) PrepareStorageDir(storageDir string) (*AppConfig, error) {
+	if strings.TrimSpace(storageDir) == "" {
+		return nil, fmt.Errorf("storage directory is empty")
+	}
+	storageDir, err := filepath.Abs(storageDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve storage directory: %w", err)
+	}
 	cfg := &AppConfig{
-		StorageDir: storageDir,
-		DBPath:     filepath.Join(storageDir, "todo.db"),
-		Language:   normalizeLanguage(m.current.Language),
+		StorageDir:          storageDir,
+		DBPath:              filepath.Join(storageDir, "todo.db"),
+		Language:            normalizeLanguage(m.current.Language),
+		DesktopTransparency: m.current.DesktopTransparency,
+		MinimizeToTray:      m.current.MinimizeToTray,
 	}
 
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
 		return nil, err
 	}
-	if copyData {
-		if err := copyIfMissing(m.current.DBPath, cfg.DBPath); err != nil {
-			return nil, err
-		}
+	return cfg, nil
+}
+
+// CommitStorage is called only after the target database is ready to use.
+func (m *Manager) CommitStorage(cfg *AppConfig) error {
+	if err := m.persist(cfg); err != nil {
+		return err
 	}
+	copyValue := *cfg
+	m.current = &copyValue
+	return nil
+}
+
+func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
+	cfg := m.Current()
+	cfg.Language = normalizeLanguage(language)
+
 	if err := m.persist(cfg); err != nil {
 		return nil, err
 	}
@@ -75,17 +100,25 @@ func (m *Manager) UpdateStorageDir(storageDir string, copyData bool) (*AppConfig
 	return m.Current(), nil
 }
 
-func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
-	cfg := &AppConfig{
-		StorageDir: m.current.StorageDir,
-		DBPath:     m.current.DBPath,
-		Language:   normalizeLanguage(language),
+func (m *Manager) UpdateDesktopTransparency(value int) error {
+	if value < 0 || value > 80 {
+		return fmt.Errorf("desktop transparency must be between 0 and 80")
 	}
+	cfg := m.Current()
+	cfg.DesktopTransparency = value
+	if err := m.persist(cfg); err != nil {
+		return err
+	}
+	m.current = cfg
+	return nil
+}
 
+func (m *Manager) UpdateMinimizeToTray(enabled bool) (*AppConfig, error) {
+	cfg := m.Current()
+	cfg.MinimizeToTray = enabled
 	if err := m.persist(cfg); err != nil {
 		return nil, err
 	}
-
 	m.current = cfg
 	return m.Current(), nil
 }
@@ -93,11 +126,27 @@ func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
 func (m *Manager) loadOrCreate() (*AppConfig, error) {
 	content, err := os.ReadFile(m.configFile)
 	if err == nil {
-		var cfg AppConfig
-		if err := json.Unmarshal(content, &cfg); err != nil {
+		var raw struct {
+			StorageDir          string `json:"storageDir"`
+			DBPath              string `json:"dbPath"`
+			Language            string `json:"language"`
+			DesktopTransparency int    `json:"desktopTransparency"`
+			MinimizeToTray      *bool  `json:"minimizeToTray"`
+		}
+		if err := json.Unmarshal(content, &raw); err != nil {
 			return nil, fmt.Errorf("parse config: %w", err)
 		}
-		cfg.Language = normalizeLanguage(cfg.Language)
+		minimizeToTray := defaultMinimizeToTray()
+		if raw.MinimizeToTray != nil {
+			minimizeToTray = *raw.MinimizeToTray
+		}
+		cfg := AppConfig{
+			StorageDir:          raw.StorageDir,
+			DBPath:              raw.DBPath,
+			Language:            normalizeLanguage(raw.Language),
+			DesktopTransparency: max(0, min(80, raw.DesktopTransparency)),
+			MinimizeToTray:      minimizeToTray,
+		}
 		if err := ensureStorageDir(cfg.StorageDir); err != nil {
 			return nil, err
 		}
@@ -115,9 +164,10 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 
 	defaultStorageDir := filepath.Join(baseDir, configDirName, "data")
 	cfg := &AppConfig{
-		StorageDir: defaultStorageDir,
-		DBPath:     filepath.Join(defaultStorageDir, "todo.db"),
-		Language:   defaultLanguage(),
+		StorageDir:     defaultStorageDir,
+		DBPath:         filepath.Join(defaultStorageDir, "todo.db"),
+		Language:       defaultLanguage(),
+		MinimizeToTray: defaultMinimizeToTray(),
 	}
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
 		return nil, err
@@ -129,13 +179,37 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 	return cfg, nil
 }
 
+func defaultMinimizeToTray() bool {
+	return runtime.GOOS == "windows"
+}
+
 func (m *Manager) persist(cfg *AppConfig) error {
 	content, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	if err := os.WriteFile(m.configFile, content, 0o644); err != nil {
+	temporary, err := os.CreateTemp(filepath.Dir(m.configFile), "config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary config: %w", err)
+	}
+	defer os.Remove(temporary.Name())
+	if err := temporary.Chmod(0o644); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("set config permissions: %w", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		_ = temporary.Close()
 		return fmt.Errorf("write config: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync config: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close config: %w", err)
+	}
+	if err := os.Rename(temporary.Name(), m.configFile); err != nil {
+		return fmt.Errorf("replace config: %w", err)
 	}
 	return nil
 }
@@ -146,31 +220,6 @@ func ensureStorageDir(storageDir string) error {
 	}
 	if err := os.MkdirAll(storageDir, 0o755); err != nil {
 		return fmt.Errorf("create storage dir: %w", err)
-	}
-	return nil
-}
-
-func copyIfMissing(src, dst string) error {
-	if src == "" || dst == "" || src == dst {
-		return nil
-	}
-
-	if _, err := os.Stat(dst); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("check target db: %w", err)
-	}
-
-	content, err := os.ReadFile(src)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read source db: %w", err)
-	}
-
-	if err := os.WriteFile(dst, content, 0o644); err != nil {
-		return fmt.Errorf("copy db: %w", err)
 	}
 	return nil
 }

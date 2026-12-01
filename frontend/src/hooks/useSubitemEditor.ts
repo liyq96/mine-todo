@@ -1,5 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { backend } from '../lib/wails';
 import { createPendingSubitem, readError } from '../lib/todos';
 import type { PendingSubitem } from '../appTypes';
@@ -10,7 +9,6 @@ type UseSubitemEditorArgs = {
   draft: TodoDraft;
   selectedTodo: Todo | null;
   isEditing: boolean;
-  setDraft: Dispatch<SetStateAction<TodoDraft>>;
   setSaving: (value: boolean) => void;
   setError: (value: string) => void;
   unknownErrorText: string;
@@ -22,16 +20,20 @@ export function useSubitemEditor({
   draft,
   selectedTodo,
   isEditing,
-  setDraft,
   setSaving,
   setError,
   unknownErrorText,
   syncUpdatedTodo,
 }: UseSubitemEditorArgs) {
-  const [selectedSubitemIds, setSelectedSubitemIds] = useState<string[]>([]);
   const [pendingSubitems, setPendingSubitems] = useState<PendingSubitem[]>([]);
   const [editingSubitemId, setEditingSubitemId] = useState<string | null>(null);
   const [editingSubitemContent, setEditingSubitemContent] = useState('');
+  const committingSubitemsRef = useRef(new Map<string, Promise<boolean>>());
+  const editingWriteRef = useRef<Promise<boolean> | null>(null);
+  const deletingSubitemsRef = useRef(new Set<string>());
+  const togglingSubitemsRef = useRef(new Set<string>());
+  const latest = useRef({ selectedId, pendingSubitems, editingSubitemId, editingSubitemContent, draft });
+  latest.current = { selectedId, pendingSubitems, editingSubitemId, editingSubitemContent, draft };
 
   const visibleSubitems = useMemo(
     () => (isEditing ? draft.subitems : selectedTodo?.subitems ?? []),
@@ -39,14 +41,13 @@ export function useSubitemEditor({
   );
 
   function clearSubitemEditingState() {
-    setSelectedSubitemIds([]);
     setPendingSubitems([]);
     setEditingSubitemId(null);
     setEditingSubitemContent('');
   }
 
   function handleAddSubitemInput() {
-    setPendingSubitems((current) => [...current, createPendingSubitem()]);
+    setPendingSubitems((current) => current.some((item) => !item.content.trim()) ? current : [...current, createPendingSubitem()]);
   }
 
   function handlePendingSubitemChange(id: string, content: string) {
@@ -69,106 +70,108 @@ export function useSubitemEditor({
     setEditingSubitemContent('');
   }
 
-  async function commitPendingSubitem(id: string) {
-    const target = pendingSubitems.find((item) => item.id === id);
-    if (!target || !selectedId) {
-      return;
-    }
-
+  function commitPendingSubitem(id: string): Promise<boolean> {
+    const pending = committingSubitemsRef.current.get(id);
+    if (pending) return pending;
+    const current = latest.current;
+    const target = current.pendingSubitems.find((item) => item.id === id);
+    if (!target || !current.selectedId) return Promise.resolve(true);
     const content = target.content.trim();
-    if (!content) {
-      removePendingSubitem(id);
-      return;
-    }
-
+    if (!content) { removePendingSubitem(id); return Promise.resolve(true); }
+    const todoId = current.selectedId;
     removePendingSubitem(id);
-
-    try {
-      setSaving(true);
-      const updated = await backend.createSubitem({
-        todoId: selectedId,
-        content,
-      });
-      syncUpdatedTodo(updated, true);
-      setError('');
-    } catch (err) {
-      setPendingSubitems((current) => [...current, target]);
-      setError(readError(err, unknownErrorText));
-    } finally {
-      setSaving(false);
-    }
+    setSaving(true);
+    const task = (async () => {
+      try {
+        const updated = await backend.createSubitem({ todoId, content });
+        syncUpdatedTodo(updated, true);
+        setError('');
+        return true;
+      } catch (error) {
+        if (latest.current.selectedId === todoId) setPendingSubitems((items) => [...items.filter((item) => item.id !== id), target]);
+        setError(readError(error, unknownErrorText));
+        return false;
+      } finally {
+        committingSubitemsRef.current.delete(id);
+        setSaving(false);
+      }
+    })();
+    committingSubitemsRef.current.set(id, task);
+    return task;
   }
 
-  async function commitEditingSubitem() {
-    if (!selectedId || !editingSubitemId) {
-      return;
-    }
-
-    const original = draft.subitems.find((item) => item.id === editingSubitemId);
-    if (!original) {
+  function commitEditingSubitem(): Promise<boolean> {
+    if (editingWriteRef.current) return editingWriteRef.current;
+    const current = latest.current;
+    if (!current.selectedId || !current.editingSubitemId) return Promise.resolve(true);
+    const original = current.draft.subitems.find((item) => item.id === current.editingSubitemId);
+    const content = current.editingSubitemContent.trim();
+    if (!original || !content || content === original.content) {
       cancelEditingSubitem();
-      return;
+      return Promise.resolve(true);
     }
-
-    const content = editingSubitemContent.trim();
-    if (!content || content === original.content) {
-      cancelEditingSubitem();
-      return;
-    }
-
-    try {
-      setSaving(true);
-      const updated = await backend.updateSubitem({
-        todoId: selectedId,
-        id: editingSubitemId,
-        content,
-      });
-      cancelEditingSubitem();
-      syncUpdatedTodo(updated, true);
-      setError('');
-    } catch (err) {
-      setError(readError(err, unknownErrorText));
-    } finally {
-      setSaving(false);
-    }
+    const todoId = current.selectedId;
+    const id = current.editingSubitemId;
+    setSaving(true);
+    const task = (async () => {
+      try {
+        const updated = await backend.updateSubitem({ todoId, id, content });
+        if (latest.current.editingSubitemId === id && latest.current.editingSubitemContent.trim() === content) cancelEditingSubitem();
+        syncUpdatedTodo(updated, true);
+        setError('');
+        return true;
+      } catch (error) {
+        setError(readError(error, unknownErrorText));
+        return false;
+      } finally {
+        editingWriteRef.current = null;
+        setSaving(false);
+      }
+    })();
+    editingWriteRef.current = task;
+    return task;
   }
 
-  function toggleSubitemSelection(id: string) {
-    setSelectedSubitemIds((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
-    );
+  async function flushSubitems() {
+    if ((await Promise.all(committingSubitemsRef.current.values())).some((saved) => !saved)) return false;
+    if (!(await commitEditingSubitem())) return false;
+    for (const item of latest.current.pendingSubitems) {
+      if (!(await commitPendingSubitem(item.id))) return false;
+    }
+    return true;
   }
 
-  async function handleDeleteSelectedSubitems() {
-    if (!selectedId || selectedSubitemIds.length === 0) {
-      return;
-    }
-
+  async function handleDeleteSubitem(id: string, todoId = selectedId) {
+    if (!todoId || deletingSubitemsRef.current.has(id)) return;
+    deletingSubitemsRef.current.add(id);
+    setSaving(true);
     try {
-      setSaving(true);
+      // A keyboard focus change may already have started saving this row.
+      if (editingWriteRef.current) await editingWriteRef.current;
       const updated = await backend.deleteSubitems({
-        todoId: selectedId,
-        ids: selectedSubitemIds,
+        todoId,
+        ids: [id],
       });
-      setSelectedSubitemIds([]);
+      if (latest.current.selectedId === todoId && latest.current.editingSubitemId === id) cancelEditingSubitem();
       syncUpdatedTodo(updated, true);
       setError('');
     } catch (err) {
       setError(readError(err, unknownErrorText));
     } finally {
+      deletingSubitemsRef.current.delete(id);
       setSaving(false);
     }
   }
 
   async function handleToggleSubitemCompleted(subitem: TodoSubitem) {
-    if (!selectedId) {
+    if (togglingSubitemsRef.current.has(subitem.id)) {
       return;
     }
-
+    togglingSubitemsRef.current.add(subitem.id);
     try {
       setSaving(true);
       const updated = await backend.toggleSubitemCompleted({
-        todoId: selectedId,
+        todoId: subitem.todoId,
         id: subitem.id,
       });
       syncUpdatedTodo(updated, true);
@@ -176,13 +179,14 @@ export function useSubitemEditor({
     } catch (err) {
       setError(readError(err, unknownErrorText));
     } finally {
+      togglingSubitemsRef.current.delete(subitem.id);
       setSaving(false);
     }
   }
 
   return {
+    flushSubitems,
     visibleSubitems,
-    selectedSubitemIds,
     pendingSubitems,
     editingSubitemId,
     editingSubitemContent,
@@ -195,8 +199,7 @@ export function useSubitemEditor({
     cancelEditingSubitem,
     commitPendingSubitem,
     commitEditingSubitem,
-    toggleSubitemSelection,
-    handleDeleteSelectedSubitems,
+    handleDeleteSubitem,
     handleToggleSubitemCompleted,
   };
 }

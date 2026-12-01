@@ -1,26 +1,43 @@
-import type { AppConfig } from '../../types';
-
-type SettingsTab = 'data' | 'language' | 'about';
-type Locale = 'zh-CN' | 'en-US';
+import { IconFolderOpen, IconX } from '@tabler/icons-react';
+import { RadioOptions } from '../_primitives/RadioOptions';
+import { Modal } from '../_primitives/Modal';
+import type { Locale, SettingsTab } from '../../appTypes';
+import type { UpdateStatus } from '../../hooks/useAppUpdater';
+import type { AppConfig, UpdateCheckResult, UpdateProgress } from '../../types';
+import { AboutUpdateSection } from './AboutUpdateSection';
+import type { UpdateCopy } from './AboutUpdateSection';
 
 type SettingsCopy = {
   settingsTitle: string;
   close: string;
   tabs: Record<SettingsTab, string>;
+  generalTitle: string;
+  generalDescription: string;
+  generalDataSection: string;
+  generalBasicSection: string;
   dataTitle: string;
   dataDescription: string;
   directoryLabel: string;
   chooseDirectory: string;
+  minimizeToTrayTitle: string;
+  minimizeToTrayDescription: string;
   cancel: string;
   saveDirectory: string;
   languageTitle: string;
   languageDescription: string;
   languageLabel: string;
+  shortcutsTitle: string;
+  shortcutsDescription: string;
+  shortcutGroups: Array<{
+    title: string;
+    items: Array<{ label: string; keys: string[] }>;
+  }>;
   aboutTitle: string;
   aboutDescription: string;
   projectName: string;
   version: string;
   releaseDate: string;
+  update: UpdateCopy;
   loading: string;
   switchDirectoryTitle: string;
   switchDirectoryDescription: string;
@@ -38,138 +55,211 @@ type AppInfo = {
 };
 
 type SettingsModalProps = {
+  error: string;
   isOpen: boolean;
   copy: SettingsCopy;
   locale: Locale;
   settingsTab: SettingsTab;
   config: AppConfig | null;
+  traySupported: boolean;
   storageInput: string;
   saving: boolean;
   isDirectoryConfirmOpen: boolean;
   appInfo: AppInfo;
+  updater: {
+    status: UpdateStatus;
+    result: UpdateCheckResult | null;
+    progress: UpdateProgress;
+    error: string;
+    onCheck: () => void;
+    onDownload: () => void;
+    onCancelDownload: () => void;
+    onInstall: () => void;
+    onOpenReleasePage: () => void;
+  };
   onClose: () => void;
   onTabChange: (tab: SettingsTab) => void;
   onBrowseStorageDir: () => void;
   onRequestStorageDirChange: () => void;
   onChangeLanguage: (language: Locale) => void;
+  onToggleMinimizeToTray: (enabled: boolean) => void;
   onCloseDirectoryConfirm: () => void;
   onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
 };
 
 export function SettingsModal({
+  error,
   isOpen,
   copy,
   locale,
   settingsTab,
   config,
+  traySupported,
   storageInput,
   saving,
   isDirectoryConfirmOpen,
   appInfo,
+  updater,
   onClose,
   onTabChange,
   onBrowseStorageDir,
   onRequestStorageDirChange,
   onChangeLanguage,
+  onToggleMinimizeToTray,
   onCloseDirectoryConfirm,
   onConfirmStorageDir,
 }: SettingsModalProps) {
-  if (!isOpen) {
-    return null;
-  }
-
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="settings-modal" onClick={(event) => event.stopPropagation()}>
-        <div className="settings-modal__header">
-          <h2>{copy.settingsTitle}</h2>
-          <button type="button" className="icon-button" onClick={onClose} aria-label={copy.close}>
-            ×
+    <Modal title={copy.settingsTitle} open={isOpen} onClose={onClose} contentClassName="settings-modal">
+      <div className="settings-modal__header">
+        <h2>{copy.settingsTitle}</h2>
+        <button type="button" className="icon-button" onClick={onClose} aria-label={copy.close}>
+          <IconX size={16} stroke={2} />
+        </button>
+      </div>
+
+      <div className="settings-tabs">
+        {(['data', 'language', 'shortcuts', 'about'] as SettingsTab[]).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            className={`settings-tab ${settingsTab === tab ? 'is-active' : ''}`}
+            onClick={() => onTabChange(tab)}
+          >
+            {copy.tabs[tab]}
           </button>
-        </div>
+        ))}
+      </div>
 
-        <div className="settings-tabs">
-          {(['data', 'language', 'about'] as SettingsTab[]).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              className={`settings-tab ${settingsTab === tab ? 'is-active' : ''}`}
-              onClick={() => onTabChange(tab)}
-            >
-              {copy.tabs[tab]}
-            </button>
-          ))}
-        </div>
+      <div className="settings-panel">
+        {error && !isDirectoryConfirmOpen ? <div className="error-banner" role="alert">{error}</div> : null}
+        {settingsTab === 'data' ? (
+          <section className="settings-pane">
+            <div className="settings-pane__header">
+              <h3>{copy.generalTitle}</h3>
+              <p>{copy.generalDescription}</p>
+            </div>
 
-        <div className="settings-panel">
-          {settingsTab === 'data' ? (
-            <section className="settings-pane">
-              <div className="settings-pane__header">
-                <h3>{copy.dataTitle}</h3>
-                <p>{copy.dataDescription}</p>
-              </div>
-              <label className="settings-field">
-                <span>{copy.directoryLabel}</span>
-                <div className="settings-path-row">
-                  <div className="settings-path-value" title={storageInput}>
-                    {storageInput || copy.loading}
+            <div className="settings-groups">
+              <section className="settings-group">
+                <h4>{copy.generalDataSection}</h4>
+                <div className="settings-group__body">
+                  <div className="settings-group__intro">
+                    <strong>{copy.dataTitle}</strong>
+                    <span>{copy.dataDescription}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="topbar-link"
-                    onClick={onBrowseStorageDir}
-                    disabled={saving}
-                  >
-                    {copy.chooseDirectory}
-                  </button>
+                  <label className="settings-field">
+                    <span>{copy.directoryLabel}</span>
+                    <div className="settings-path-row">
+                      <div className="settings-path-value" title={storageInput}>
+                        {storageInput || copy.loading}
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-path-action"
+                        onClick={onBrowseStorageDir}
+                        disabled={saving}
+                        aria-label={copy.chooseDirectory}
+                        title={copy.chooseDirectory}
+                      >
+                        <IconFolderOpen size={16} stroke={2} />
+                      </button>
+                    </div>
+                  </label>
+                  <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
+                  <div className="settings-actions">
+                    <button type="button" className="topbar-link" onClick={onClose}>
+                      {copy.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      className="topbar-link"
+                      onClick={onRequestStorageDirChange}
+                      disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
+                    >
+                      {copy.saveDirectory}
+                    </button>
+                  </div>
                 </div>
-              </label>
-              <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
-              <div className="settings-actions">
-                <button type="button" className="topbar-link" onClick={onClose}>
-                  {copy.cancel}
-                </button>
-                <button
-                  type="button"
-                  className="topbar-link"
-                  onClick={onRequestStorageDirChange}
-                  disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
-                >
-                  {copy.saveDirectory}
-                </button>
-              </div>
-            </section>
-          ) : null}
+              </section>
 
-          {settingsTab === 'language' ? (
-            <section className="settings-pane">
-              <div className="settings-pane__header">
-                <h3>{copy.languageTitle}</h3>
-                <p>{copy.languageDescription}</p>
-              </div>
-              <div className="language-options" role="radiogroup" aria-label={copy.languageLabel}>
-                {(['zh-CN', 'en-US'] as Locale[]).map((language) => (
-                  <button
-                    key={language}
-                    type="button"
-                    className={`language-option ${locale === language ? 'is-active' : ''}`}
-                    onClick={() => onChangeLanguage(language)}
-                    disabled={saving}
-                  >
-                    <strong>{copy.languageOptions[language].label}</strong>
-                    <span>{copy.languageOptions[language].hint}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          ) : null}
+              {traySupported ? (
+                <section className="settings-group">
+                  <h4>{copy.generalBasicSection}</h4>
+                  <div className="settings-group__list">
+                    <div className="settings-group__row">
+                      <div className="settings-toggle-copy">
+                        <strong>{copy.minimizeToTrayTitle}</strong>
+                        <span>{copy.minimizeToTrayDescription}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(config?.minimizeToTray)}
+                        aria-label={copy.minimizeToTrayTitle}
+                        className="settings-switch"
+                        disabled={saving}
+                        onClick={() => onToggleMinimizeToTray(!config?.minimizeToTray)}
+                      >
+                        <span className="settings-switch__thumb" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
 
-          {settingsTab === 'about' ? (
-            <section className="settings-pane">
-              <div className="settings-pane__header">
-                <h3>{copy.aboutTitle}</h3>
-                <p>{copy.aboutDescription}</p>
-              </div>
+        {settingsTab === 'language' ? (
+          <section className="settings-pane">
+            <div className="settings-pane__header">
+              <h3>{copy.languageTitle}</h3>
+              <p>{copy.languageDescription}</p>
+            </div>
+            <RadioOptions
+              label={copy.languageLabel}
+              value={locale}
+              disabled={saving}
+              onChange={onChangeLanguage}
+              options={(['zh-CN', 'en-US'] as Locale[]).map((language) => ({ value: language, ...copy.languageOptions[language] }))}
+            />
+          </section>
+        ) : null}
+
+        {settingsTab === 'shortcuts' ? (
+          <section className="settings-pane">
+            <div className="settings-pane__header">
+              <h3>{copy.shortcutsTitle}</h3>
+              <p>{copy.shortcutsDescription}</p>
+            </div>
+            <div className="shortcut-groups">
+              {copy.shortcutGroups.map((group) => (
+                <section key={group.title} className="shortcut-group">
+                  <h4>{group.title}</h4>
+                  <div className="shortcut-list">
+                    {group.items.map((item) => (
+                      <div key={item.label} className="shortcut-row">
+                        <span>{item.label}</span>
+                        <span className="shortcut-row__keys" aria-label={item.keys.join(' + ')}>
+                          {item.keys.map((key) => <kbd key={key}>{key}</kbd>)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {settingsTab === 'about' ? (
+          <section className="settings-pane">
+            <div className="settings-pane__header">
+              <h3>{copy.aboutTitle}</h3>
+              <p>{copy.aboutDescription}</p>
+            </div>
+            <div className="settings-groups">
               <div className="about-grid">
                 <div className="about-item">
                   <span>{copy.projectName}</span>
@@ -184,51 +274,69 @@ export function SettingsModal({
                   <strong>{appInfo.releaseDate}</strong>
                 </div>
               </div>
-            </section>
-          ) : null}
-        </div>
 
-        {isDirectoryConfirmOpen ? (
-          <div className="settings-confirm-overlay">
-            <div className="settings-confirm-card">
-              <div className="settings-pane__header">
-                <h3>{copy.switchDirectoryTitle}</h3>
-                <p>{copy.switchDirectoryDescription}</p>
-              </div>
-              <div className="language-options">
-                <button
-                  type="button"
-                  className="language-option"
-                  onClick={() => onConfirmStorageDir('copy')}
-                  disabled={saving}
-                >
-                  <strong>{copy.switchDirectoryCopy}</strong>
-                  <span>{copy.switchDirectoryCopyHint}</span>
-                </button>
-                <button
-                  type="button"
-                  className="language-option"
-                  onClick={() => onConfirmStorageDir('fresh')}
-                  disabled={saving}
-                >
-                  <strong>{copy.switchDirectoryFresh}</strong>
-                  <span>{copy.switchDirectoryFreshHint}</span>
-                </button>
-              </div>
-              <div className="settings-actions">
-                <button
-                  type="button"
-                  className="topbar-link"
-                  onClick={onCloseDirectoryConfirm}
-                  disabled={saving}
-                >
-                  {copy.cancel}
-                </button>
-              </div>
+              <AboutUpdateSection
+                status={updater.status}
+                result={updater.result}
+                progress={updater.progress}
+                error={updater.error}
+                copy={copy.update}
+                onCheck={updater.onCheck}
+                onDownload={updater.onDownload}
+                onCancelDownload={updater.onCancelDownload}
+                onInstall={updater.onInstall}
+                onOpenReleasePage={updater.onOpenReleasePage}
+              />
             </div>
-          </div>
+          </section>
         ) : null}
       </div>
-    </div>
+
+      {isDirectoryConfirmOpen ? (
+        <div className="settings-confirm-overlay">
+          <div className="settings-confirm-card">
+            <div className="settings-pane__header">
+              <h3>{copy.switchDirectoryTitle}</h3>
+              <p>{copy.switchDirectoryDescription}</p>
+            </div>
+            {error ? <div className="error-banner" role="alert">{error}</div> : null}
+            <div className="language-options">
+              <button
+                type="button"
+                className="language-option"
+                onClick={() => onConfirmStorageDir('copy')}
+                disabled={saving}
+              >
+                <span className="language-option__copy">
+                  <strong>{copy.switchDirectoryCopy}</strong>
+                  <span>{copy.switchDirectoryCopyHint}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="language-option"
+                onClick={() => onConfirmStorageDir('fresh')}
+                disabled={saving}
+              >
+                <span className="language-option__copy">
+                  <strong>{copy.switchDirectoryFresh}</strong>
+                  <span>{copy.switchDirectoryFreshHint}</span>
+                </span>
+              </button>
+            </div>
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="topbar-link"
+                onClick={onCloseDirectoryConfirm}
+                disabled={saving}
+              >
+                {copy.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </Modal>
   );
 }

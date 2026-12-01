@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --registry=https://registry.npmjs.org
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v', 'V')
+          $date = Get-Date -Format 'yyyy-MM-dd'
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Build Windows portable executable
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $date = "${{ steps.meta.outputs.date }}"
+          $repo = "${{ github.repository }}"
+          $ldflags = "-X main.appVersion=$ver -X main.appReleaseDate=$date -X main.updateRepo=$repo"
+          wails build -clean -platform windows/amd64 -ldflags "$ldflags"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $name = "Mine-Todo-v$ver-windows-amd64.exe"
+          Copy-Item "build/bin/Mine Todo.exe" "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item "dist/$name").Length
+          @{ name = $name; sha256 = $hash; size = $size; kind = "portable" } | ConvertTo-Json | Set-Content "dist/windows-amd64.json" -Encoding UTF8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --registry=https://registry.npmjs.org
+      - name: Resolve version
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          VER="${VER#V}"
+          DATE="$(date -u +%Y-%m-%d)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
+      - name: Build macOS universal app
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          DATE="${{ steps.meta.outputs.date }}"
+          REPO="${{ github.repository }}"
+          LDFLAGS="-X main.appVersion=$VER -X main.appReleaseDate=$DATE -X main.updateRepo=$REPO"
+          wails build -clean -platform darwin/universal -ldflags "$LDFLAGS"
+          APP_PATH="$(find build/bin -maxdepth 1 -name '*.app' -print -quit)"
+          mkdir -p dist
+          NAME="Mine-Todo-v${VER}-darwin-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/${NAME}"
+          HASH="$(shasum -a 256 "dist/${NAME}" | awk '{print $1}')"
+          SIZE="$(stat -f%z "dist/${NAME}")"
+          printf '{"name":"%s","sha256":"%s","size":%s,"kind":"zip"}\n' "$NAME" "$HASH" "$SIZE" > dist/darwin-universal.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Generate latest.json and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          VER="${VER#V}"
+          DATE="$(date -u +%Y-%m-%d)"
+          REPO="${{ github.repository }}"
+          mkdir -p release-files
+          cp artifacts/release-windows/*.exe release-files/
+          cp artifacts/release-macos/*.zip release-files/
+          python3 - <<'PY' "$TAG" "$VER" "$DATE" "$REPO"
+          import json, pathlib, sys
+          tag, ver, date, repo = sys.argv[1:5]
+          win = json.loads(pathlib.Path("artifacts/release-windows/windows-amd64.json").read_text(encoding="utf-8-sig"))
+          mac = json.loads(pathlib.Path("artifacts/release-macos/darwin-universal.json").read_text(encoding="utf-8-sig"))
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          manifest = {
+              "version": ver,
+              "releaseDate": date,
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": {
+                  "zh-CN": f"发布版本 v{ver}",
+                  "en-US": f"Release v{ver}",
+              },
+              "assets": {
+                  "windows-amd64": {**win, "url": f"{base}/{win['name']}"},
+                  "darwin-universal": {**mac, "url": f"{base}/{mac['name']}"},
+              },
+          }
+          pathlib.Path("release-files/latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          sums = f"{win['sha256']}  {win['name']}\n{mac['sha256']}  {mac['name']}\n"
+          pathlib.Path("release-files/SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+          PY
+          gh release create "$TAG" release-files/* \
+            --title "Mine ToDo $TAG" \
+            --generate-notes
