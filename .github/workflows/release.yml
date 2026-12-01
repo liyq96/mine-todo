@@ -14,6 +14,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -22,7 +25,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: '1.22'
           cache: true
       - uses: actions/setup-node@v6
         with:
@@ -58,7 +61,7 @@ jobs:
           $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item "dist/$name").Length
           @{ name = $name; sha256 = $hash; size = $size; kind = "portable" } | ConvertTo-Json | Set-Content "dist/windows-amd64.json" -Encoding UTF8
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist/*
@@ -66,11 +69,13 @@ jobs:
   build-macos:
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      NODE_OPTIONS: '--max-old-space-size=4096'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: '1.22'
           cache: true
       - uses: actions/setup-node@v6
         with:
@@ -100,13 +105,18 @@ jobs:
           LDFLAGS="-X main.appVersion=$VER -X main.appReleaseDate=$DATE -X main.updateRepo=$REPO"
           wails build -clean -platform darwin/universal -ldflags "$LDFLAGS"
           APP_PATH="$(find build/bin -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app bundle found in build/bin"
+            ls -la build/bin || true
+            exit 1
+          fi
           mkdir -p dist
           NAME="Mine-Todo-v${VER}-darwin-universal.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/${NAME}"
           HASH="$(shasum -a 256 "dist/${NAME}" | awk '{print $1}')"
           SIZE="$(stat -f%z "dist/${NAME}")"
           printf '{"name":"%s","sha256":"%s","size":%s,"kind":"zip"}\n' "$NAME" "$HASH" "$SIZE" > dist/darwin-universal.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: dist/*
@@ -116,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Generate latest.json and publish GitHub Release
