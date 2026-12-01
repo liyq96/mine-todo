@@ -11,13 +11,17 @@
 - 快速新建、编辑、删除、完成状态切换
 - 子项待办管理，支持编辑态新增、修改、勾选与批量删除
 - 待办日期字段，支持为空并参与本地日历视图展示
-- 日历看板，支持本地公历月视图与周视图，并按日期查看待办
+- 日历看板，支持本地公历月视图与周视图，按日期查看待办，并支持将右侧待办直接拖动至左侧日期格快速改期
+- 分组与待办拖拽排序：支持侧栏拖拽调整自定义目录顺序、待办组内顺序以及跨目录拖拽移动
+- 系统托盘常驻与全局唤起（Windows）：关闭窗口可最小化到系统托盘后台常驻，通过系统级热键 `Alt+Shift+M` 一键唤起或隐藏窗口，唤起时严格保持当前所处模式（主工作区或小窗模式及其置顶/透明度状态）
+- 快捷键效率体系：`Ctrl+K` 全局搜索、`Ctrl+Shift+M` 切换小窗模式、`Ctrl+Shift+P` 小窗置顶开关、`Ctrl+N` 新建待办/笔记、`Ctrl+E` 编辑/预览快速切换
+- 原生系统提醒增强：Windows 后台常驻原生 Toast/托盘提醒，支持重启逾期提醒补报与应用内提醒卡片（一键查看、5 分钟/1 小时后稍后提醒、直接完成或忽略）
 - 小窗模式：点击日历看板旁的「小窗模式」，切换为竖式简约窗口；上方日历、下方当天待办，支持窗口置顶、主待办与子待办树状展示和增删改、完成操作。新增待办自动安排到选中的日期，切换模式前保存编辑，退出时恢复原窗口并取消置顶
 - 小窗日历可点击月份标题折叠或展开，收起后为待办列表腾出空间。角标仅统计当天未完成的主待办，不计子项，与待办统计保持一致；没有未完成主待办时不显示角标。待办标题旁显示优先级色旗，悬停可查看具体优先级
 - 小窗模式右上角提供「小窗设置」，Windows 下可拖动滑块实时调整整个窗口的透明度（0%–80%），自动保存到本地；退出小窗模式恢复不透明，再次进入沿用上次设置
 - Markdown 详情编辑与预览
 - 编辑态自动保存
-- 设置弹窗，包含 `数据 / 语言 / 快捷键 / 关于` 四个 tab
+- 设置弹窗，包含 `常规 / 语言 / 快捷键 / 关于` 四个 tab（`常规` 下分为 `数据` 与 `基础`；`关于` 支持手动点击检查 GitHub Releases 新版本、下载校验与 Windows 绿色单文件重启自替换安装）
 - 数据目录原生选择器
 - 切换数据目录时可选：
   - 迁移现有数据
@@ -49,33 +53,44 @@
 
 ```text
 .
-├─ app.go                      # Wails 绑定方法（前后端桥接层）
-├─ main.go                     # 桌面应用入口
+├─ app.go                         # Wails 绑定方法（前后端桥接层）
+├─ main.go                        # 桌面应用入口
+├─ markdown.go                    # 笔记 Markdown 导入/导出读写
+├─ note_document.go               # Word/PDF 导出原子落盘封装
+├─ window_transparency_*.go       # 窗口透明度原生实现（Windows 支持 / 其他平台降级）
 ├─ internal
-│  ├─ config                   # 本地配置管理（config.json）
-│  └─ store                    # SQLite 访问与 Todo/Group/Subitem 仓储
+│  ├─ config                      # 本地配置管理（config.json）
+│  ├─ notedoc                     # 离线 Word (.docx) 与 PDF（内置 Noto Sans SC）导出
+│  └─ store                       # SQLite 访问与 Todo/Group/Subitem/Note/Trash 仓储
 ├─ frontend
 │  ├─ src
-│  │  ├─ App.tsx               # 顶层编排组件
-│  │  ├─ main.tsx              # React 挂载入口
-│  │  ├─ appMessages.ts        # 中英文文案 (i18n)
-│  │  ├─ appTypes.ts           # 通用字面量类型 (Locale / Tab / View)
-│  │  ├─ types.ts              # 与后端对齐的领域模型类型
-│  │  ├─ styles.css            # 全局样式
-│  │  ├─ lib                   # Wails 调用封装与纯函数工具 (wails/date/todos)
-│  │  ├─ hooks                 # 业务状态 hook (按职责拆分)
-│  │  └─ features              # 展示组件，按功能域拆分
-│  │     ├─ _primitives/        # Radix 原语语义封装 (Modal 等)
-│  │     ├─ calendar/          # 日历看板、日期选择
-│  │     ├─ desktop/           # 小窗模式、日历与树状待办
-│  │     ├─ settings/          # 设置弹窗
-│  │     └─ todos/             # 侧栏列表、详情面板、删除确认
+│  │  ├─ App.tsx                  # 顶层编排组件
+│  │  ├─ main.tsx                 # React 挂载入口
+│  │  ├─ appMessages.ts           # 中英文文案 (i18n)
+│  │  ├─ appTypes.ts              # 通用字面量类型 (Locale / Tab / View)
+│  │  ├─ types.ts                 # 与后端对齐的领域模型类型
+│  │  ├─ styles.css               # 全局样式
+│  │  ├─ lib                      # Wails 调用封装与纯函数工具 (wails/date/priorities/productivity/todos)
+│  │  ├─ hooks                    # 业务状态 hook (按职责拆分)
+│  │  └─ features                 # 展示组件，按功能域拆分
+│  │     ├─ _primitives/          # Radix 原语语义封装 (Modal / Popover / Radio 等)
+│  │     ├─ calendar/             # 日历看板、日期选择
+│  │     ├─ desktop/              # 小窗模式、小窗设置、日历与树状待办
+│  │     ├─ notes/                # 笔记编辑预览、导入/导出菜单
+│  │     ├─ relations/            # 待办与笔记双向关联选择器
+│  │     ├─ search/               # Ctrl+K / Command+K 全局搜索面板
+│  │     ├─ settings/             # 设置弹窗
+│  │     ├─ tags/                 # 标签输入与展示控件
+│  │     ├─ todos/                # 侧栏列表、详情面板、属性与删除确认
+│  │     └─ trash/                # 本地回收站弹窗
+│  ├─ tests
+│  │  └─ workspace.spec.ts        # Playwright 前端交互回归测试
 │  └─ package.json
 ├─ docs
-│  └─ usage.md                 # 使用说明
+│  └─ usage.md                    # 使用说明
 ├─ build
-│  ├─ appicon.png              # 应用图标源文件
-│  └─ windows                  # Windows 打包资源
+│  ├─ appicon.png                 # 应用图标源文件
+│  └─ windows                     # Windows 打包资源
 └─ wails.json
 ```
 
@@ -124,6 +139,7 @@ build/bin/Mine Todo.exe
 - `storageDir`：SQLite 数据目录
 - `dbPath`：数据库文件完整路径
 - `language`：界面语言，当前支持 `zh-CN` / `en-US`
+- `desktopTransparency`：小窗模式窗口透明度（`0`–`80`，仅 Windows 生效）
 
 默认数据库文件名为 `todo.db`。
 
@@ -146,18 +162,27 @@ go test ./...
 go vet ./...
 ```
 
-Windows 的浏览器测试默认使用 Microsoft Edge；测试后端为隔离的模拟实现。原生退出保存另有可选的 Windows 集成测试，命令见 [修复记录](docs/other/fixes-2026-11-10.md)。
+Windows 的浏览器测试默认使用 Microsoft Edge；测试后端为隔离的模拟实现。原生退出保存与小窗窗口行为另有可选的 Windows 集成测试（需先完成前端构建，且使用隔离的临时配置与数据库目录）：
 
+```powershell
+$env:MINE_TODO_NATIVE_TEST_DIR = 'E:/isolated-test-artifacts'
+New-Item -ItemType Directory -Path $env:MINE_TODO_NATIVE_TEST_DIR -Force | Out-Null
+go test -tags 'desktop,production,nativeui' -run TestNativeCloseFlush -v .
+```
 
 ## 开源合规
 
-当前使用的技术与素材均为免费开源方案：
+当前使用的技术与素材均为免费开源方案，完整第三方许可归集见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)：
 
 - Wails：MIT
 - React：MIT
+- Radix UI Primitives：MIT
+- Tabler Icons：MIT
 - marked：MIT
 - DOMPurify：Apache-2.0
 - modernc.org/sqlite：BSD 风格许可
+- goldmark / gopdf：MIT
+- Noto Sans SC（内嵌 PDF 中文字体）：SIL Open Font License 1.1（详见 `internal/notedoc/fonts/OFL.txt`）
 
 新增生产力功能采用通用交互模式并由本项目独立实现，未复制竞品源码、品牌素材、专有图标、文案或特有视觉表达；未新增商业授权组件或闭源 SDK。
 

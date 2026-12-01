@@ -3,19 +3,22 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	"mine-todo/internal/config"
-	"mine-todo/internal/notedoc"
 	"mine-todo/internal/store"
+	"mine-todo/internal/updater"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+type trayController interface {
+	Stop()
+	ActiveHotkey() string
+	ShowBalloon(title, body string) error
+}
 
 type App struct {
 	mu                      sync.Mutex
@@ -24,11 +27,31 @@ type App struct {
 	storeManager            *store.Manager
 	frontendReady           bool
 	closeApproved           bool
+	quitRequested           bool
 	desktopMode             bool
+	desktopAlwaysOnTop      bool
+	windowHidden            bool
+	trayAutoStart           bool
+	reminderAutoStart       bool
+	tray                    trayController
+	reminderStop            chan struct{}
+	reminded                map[string]struct{}
+	pendingReminders        []ReminderEvent
+	deliverReminder         func(ReminderEvent) error
+	windowShowFunc          func(context.Context)
+	windowHideFunc          func(context.Context)
+	windowAlwaysOnTopFunc   func(context.Context, bool)
+	windowIsForegroundFunc  func() bool
+	windowBringToFrontFunc  func()
 	windowBeforeDesktop     windowBounds
 	applyWindowTransparency func(int) error
 	openMarkdownDialog      func(context.Context, runtime.OpenDialogOptions) (string, error)
 	saveMarkdownDialog      func(context.Context, runtime.SaveDialogOptions) (string, error)
+	updaterClient           *updater.Client
+	latestUpdate            *updater.CheckResult
+	downloadedUpdatePath    string
+	updateCancel            context.CancelFunc
+	installUpdateFunc       func(currentExe, downloadedExe string, pid int) error
 }
 
 type windowBounds struct {
@@ -37,119 +60,17 @@ type windowBounds struct {
 	maximised, fullscreen bool
 }
 
-const desktopMinWidth = 360
-
-// SetDesktopMode switches the existing window so both layouts share one workspace.
-func (a *App) SetDesktopMode(enabled bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.ctx == nil {
-		return errors.New("application context is unavailable")
-	}
-	if a.desktopMode == enabled {
-		return nil
-	}
-	ctx := a.ctx
-	if enabled {
-		width, height := runtime.WindowGetSize(ctx)
-		x, y := runtime.WindowGetPosition(ctx)
-		a.windowBeforeDesktop = windowBounds{width, height, x, y, runtime.WindowIsMaximised(ctx), runtime.WindowIsFullscreen(ctx)}
-		if a.windowBeforeDesktop.fullscreen {
-			runtime.WindowUnfullscreen(ctx)
-		}
-		if a.windowBeforeDesktop.maximised {
-			runtime.WindowUnmaximise(ctx)
-		}
-		runtime.WindowSetMinSize(ctx, desktopMinWidth, 560)
-		runtime.WindowSetSize(ctx, desktopMinWidth, 760)
-		if err := a.setWindowTransparency(a.configManager.Current().DesktopTransparency); err != nil {
-			a.restoreWorkspaceWindow(ctx)
-			return err
-		}
-	} else {
-		if err := a.setWindowTransparency(0); err != nil {
-			return err
-		}
-		a.restoreWorkspaceWindow(ctx)
-	}
-	a.desktopMode = enabled
-	return nil
-}
-
-func (a *App) restoreWorkspaceWindow(ctx context.Context) {
-	bounds := a.windowBeforeDesktop
-	if runtime.WindowIsFullscreen(ctx) {
-		runtime.WindowUnfullscreen(ctx)
-	}
-	if runtime.WindowIsMaximised(ctx) {
-		runtime.WindowUnmaximise(ctx)
-	}
-	runtime.WindowSetAlwaysOnTop(ctx, false)
-	runtime.WindowSetMinSize(ctx, 1080, 720)
-	runtime.WindowSetSize(ctx, max(1080, bounds.width), max(720, bounds.height))
-	runtime.WindowSetPosition(ctx, bounds.x, bounds.y)
-	if bounds.maximised {
-		runtime.WindowMaximise(ctx)
-	}
-	if bounds.fullscreen {
-		runtime.WindowFullscreen(ctx)
-	}
-}
-
-func (a *App) setWindowTransparency(value int) error {
-	if a.applyWindowTransparency != nil {
-		return a.applyWindowTransparency(value)
-	}
-	return setNativeWindowTransparency(value)
-}
-
-func (a *App) SetDesktopTransparency(value int) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if value < 0 || value > 80 {
-		return errors.New("desktop transparency must be between 0 and 80")
-	}
-	if a.ctx == nil {
-		return errors.New("application context is unavailable")
-	}
-	if !a.desktopMode {
-		return errors.New("desktop mode is required")
-	}
-	return a.setWindowTransparency(value)
-}
-
-func (a *App) SaveDesktopTransparency(value int) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if value < 0 || value > 80 {
-		return errors.New("desktop transparency must be between 0 and 80")
-	}
-	if a.ctx == nil {
-		return errors.New("application context is unavailable")
-	}
-	if !a.desktopMode {
-		return errors.New("desktop mode is required")
-	}
-	if err := a.setWindowTransparency(value); err != nil {
-		return err
-	}
-	if err := a.configManager.UpdateDesktopTransparency(value); err != nil {
-		return fmt.Errorf("save desktop transparency: %w", err)
-	}
-	return nil
-}
-
-func (a *App) SetWindowAlwaysOnTop(enabled bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.ctx == nil {
-		return errors.New("application context is unavailable")
-	}
-	if !a.desktopMode {
-		return errors.New("desktop mode is required")
-	}
-	runtime.WindowSetAlwaysOnTop(a.ctx, enabled)
-	return nil
+type BootstrapResponse struct {
+	AppVersion                   string           `json:"appVersion"`
+	AppReleaseDate               string           `json:"appReleaseDate"`
+	DesktopTransparencySupported bool             `json:"desktopTransparencySupported"`
+	TraySupported                bool             `json:"traySupported"`
+	GlobalHotkey                 string           `json:"globalHotkey"`
+	Config                       config.AppConfig `json:"config"`
+	Groups                       []store.Group    `json:"groups"`
+	Todos                        []store.Todo     `json:"todos"`
+	Notes                        []store.Note     `json:"notes"`
+	Trash                        store.TrashData  `json:"trash"`
 }
 
 func NewApp() (*App, error) {
@@ -166,20 +87,48 @@ func NewApp() (*App, error) {
 	return &App{
 		configManager: cfgManager,
 		storeManager:  storeManager,
+		reminded:      make(map[string]struct{}),
+		updaterClient: updater.NewClient(updateRepo, updateFeedURL),
 	}, nil
 }
 
 func (a *App) startup(ctx context.Context) {
+	updater.CleanupOldBackup()
+
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.ctx = ctx
+	startTray := a.trayAutoStart
+	startReminders := a.reminderAutoStart
+	a.mu.Unlock()
+
+	if startTray {
+		if controller, err := startNativeTray(a); err == nil && controller != nil {
+			a.mu.Lock()
+			a.tray = controller
+			a.mu.Unlock()
+		}
+	}
+	if startReminders {
+		a.startReminderLoop()
+	}
 }
 
 func (a *App) beforeClose(_ context.Context) bool {
 	a.mu.Lock()
+	hideToTray := a.tray != nil && a.configManager.Current().MinimizeToTray && !a.quitRequested && !a.closeApproved
 	waitForSave := a.frontendReady && !a.closeApproved && a.ctx != nil
 	ctx := a.ctx
 	a.mu.Unlock()
+
+	if hideToTray && ctx != nil {
+		if waitForSave {
+			runtime.EventsEmit(ctx, "app:hide-requested")
+		} else {
+			_ = a.ConfirmHideToTray()
+		}
+		return true
+	}
+
 	if waitForSave {
 		runtime.EventsEmit(ctx, "app:close-requested")
 	}
@@ -187,6 +136,14 @@ func (a *App) beforeClose(_ context.Context) bool {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.stopReminderLoop()
+	a.mu.Lock()
+	tray := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	if tray != nil {
+		tray.Stop()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_ = a.storeManager.Close()
@@ -205,10 +162,45 @@ func (a *App) ConfirmClose() error {
 		return errors.New("application context is unavailable")
 	}
 	a.closeApproved = true
+	a.quitRequested = true
 	ctx := a.ctx
 	a.mu.Unlock()
 	runtime.Quit(ctx)
 	return nil
+}
+
+func (a *App) ConfirmHideToTray() error {
+	a.mu.Lock()
+	if a.ctx == nil {
+		a.mu.Unlock()
+		return errors.New("application context is unavailable")
+	}
+	ctx := a.ctx
+	hide := a.windowHideFunc
+	a.windowHidden = true
+	a.mu.Unlock()
+	if hide != nil {
+		hide(ctx)
+	} else {
+		runtime.WindowHide(ctx)
+	}
+	return nil
+}
+
+func (a *App) RequestQuit() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.quitRequested = true
+	ready := a.frontendReady
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	if ready {
+		runtime.EventsEmit(ctx, "app:close-requested")
+		return
+	}
+	runtime.Quit(ctx)
 }
 
 func (a *App) GetBootstrap() (*BootstrapResponse, error) {
@@ -239,444 +231,22 @@ func (a *App) getBootstrap() (*BootstrapResponse, error) {
 	}
 
 	cfg := a.configManager.Current()
+	hotkey := defaultGlobalHotkeyLabel()
+	if a.tray != nil && a.tray.ActiveHotkey() != "" {
+		hotkey = a.tray.ActiveHotkey()
+	}
 	return &BootstrapResponse{
+		AppVersion:                   appVersion,
+		AppReleaseDate:               appReleaseDate,
 		Config:                       *cfg,
 		Groups:                       groups,
 		Todos:                        todos,
 		Notes:                        notes,
 		Trash:                        *trash,
 		DesktopTransparencySupported: windowTransparencySupported(),
+		TraySupported:                traySupported(),
+		GlobalHotkey:                 hotkey,
 	}, nil
-}
-
-func (a *App) ListGroups() ([]store.Group, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.storeManager.ListGroups()
-}
-
-func (a *App) ListTodos() ([]store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.storeManager.ListTodos()
-}
-
-func (a *App) ListNotes() ([]store.Note, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.storeManager.ListNotes()
-}
-
-func (a *App) CreateNote(input store.CreateNoteInput) (*store.Note, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.Title = strings.TrimSpace(input.Title)
-	if input.Title == "" {
-		return nil, errors.New("note title is required")
-	}
-	return a.storeManager.CreateNote(input)
-}
-
-func (a *App) ImportNoteMarkdown(input store.ImportNoteMarkdownInput) (*store.Note, error) {
-	input.DatabasePath = strings.TrimSpace(input.DatabasePath)
-	a.mu.Lock()
-	if input.DatabasePath == "" || input.DatabasePath != a.configManager.Current().DBPath {
-		a.mu.Unlock()
-		return nil, errors.New("database changed")
-	}
-	ctx, open := a.ctx, a.openMarkdownDialog
-	a.mu.Unlock()
-	if ctx == nil {
-		return nil, errors.New("application context is unavailable")
-	}
-	if open == nil {
-		open = runtime.OpenFileDialog
-	}
-	path, err := open(ctx, runtime.OpenDialogOptions{Filters: []runtime.FileFilter{{DisplayName: "Markdown (*.md, *.markdown)", Pattern: "*.md;*.markdown"}}})
-	if err != nil {
-		return nil, fmt.Errorf("select markdown file: %w", err)
-	}
-	if path == "" {
-		return nil, nil
-	}
-	noteTitle, content, err := readMarkdownFile(path)
-	if err != nil {
-		return nil, err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if input.DatabasePath != a.configManager.Current().DBPath {
-		return nil, errors.New("database changed")
-	}
-	return a.storeManager.CreateNote(store.CreateNoteInput{Title: noteTitle, ContentMarkdown: content})
-}
-
-func (a *App) ExportNoteMarkdown(input store.ExportNoteMarkdownInput) (bool, error) {
-	input.ID = strings.TrimSpace(input.ID)
-	input.DatabasePath = strings.TrimSpace(input.DatabasePath)
-	if input.ID == "" {
-		return false, errors.New("note id is required")
-	}
-	a.mu.Lock()
-	if input.DatabasePath == "" || input.DatabasePath != a.configManager.Current().DBPath {
-		a.mu.Unlock()
-		return false, errors.New("database changed")
-	}
-	ctx, save := a.ctx, a.saveMarkdownDialog
-	notes, err := a.storeManager.ListNotes()
-	a.mu.Unlock()
-	if err != nil {
-		return false, err
-	}
-	var target *store.Note
-	for i := range notes {
-		if notes[i].ID == input.ID {
-			target = &notes[i]
-			break
-		}
-	}
-	if target == nil {
-		return false, errors.New("note not found")
-	}
-	if ctx == nil {
-		return false, errors.New("application context is unavailable")
-	}
-	if save == nil {
-		save = runtime.SaveFileDialog
-	}
-	path, err := save(ctx, runtime.SaveDialogOptions{DefaultFilename: markdownFilename(target.Title), CanCreateDirectories: true, Filters: []runtime.FileFilter{{DisplayName: "Markdown (*.md, *.markdown)", Pattern: "*.md;*.markdown"}}})
-	if err != nil {
-		return false, fmt.Errorf("select markdown destination: %w", err)
-	}
-	if path == "" {
-		return false, nil
-	}
-	if !isMarkdownPath(path) {
-		path += ".md"
-	}
-	if err := writeMarkdownFile(path, markdownExportContent(target.Title, target.ContentMarkdown)); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *App) ExportNoteDocument(input store.ExportNoteDocumentInput) (bool, error) {
-	input.ID = strings.TrimSpace(input.ID)
-	input.DatabasePath = strings.TrimSpace(input.DatabasePath)
-	input.Format = strings.ToLower(strings.TrimSpace(input.Format))
-	if input.ID == "" {
-		return false, errors.New("note id is required")
-	}
-	var generate func(io.Writer, string, string) error
-	var displayName string
-	switch input.Format {
-	case "docx":
-		generate, displayName = notedoc.Word, "Word (*.docx)"
-	case "pdf":
-		generate, displayName = notedoc.PDF, "PDF (*.pdf)"
-	default:
-		return false, errors.New("unsupported document format")
-	}
-	a.mu.Lock()
-	if input.DatabasePath == "" || input.DatabasePath != a.configManager.Current().DBPath {
-		a.mu.Unlock()
-		return false, errors.New("database changed")
-	}
-	ctx, save := a.ctx, a.saveMarkdownDialog
-	notes, err := a.storeManager.ListNotes()
-	a.mu.Unlock()
-	if err != nil {
-		return false, err
-	}
-	var target *store.Note
-	for i := range notes {
-		if notes[i].ID == input.ID {
-			target = &notes[i]
-			break
-		}
-	}
-	if target == nil {
-		return false, errors.New("note not found")
-	}
-	if ctx == nil {
-		return false, errors.New("application context is unavailable")
-	}
-	if save == nil {
-		save = runtime.SaveFileDialog
-	}
-	extension := "." + input.Format
-	filename := strings.TrimSuffix(markdownFilename(target.Title), ".md") + extension
-	path, err := save(ctx, runtime.SaveDialogOptions{DefaultFilename: filename, CanCreateDirectories: true, Filters: []runtime.FileFilter{{DisplayName: displayName, Pattern: "*" + extension}}})
-	if err != nil {
-		return false, fmt.Errorf("select document destination: %w", err)
-	}
-	if path == "" {
-		return false, nil
-	}
-	if !strings.EqualFold(filepath.Ext(path), extension) {
-		path += extension
-	}
-	if err := writeNoteDocument(path, func(w io.Writer) error { return generate(w, target.Title, target.ContentMarkdown) }); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *App) UpdateNote(input store.UpdateNoteInput) (*store.Note, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if input.DatabasePath != "" && input.DatabasePath != a.configManager.Current().DBPath {
-		return nil, errors.New("database changed")
-	}
-	input.ID = strings.TrimSpace(input.ID)
-	input.Title = strings.TrimSpace(input.Title)
-	if input.ID == "" {
-		return nil, errors.New("note id is required")
-	}
-	if input.Title == "" {
-		return nil, errors.New("note title is required")
-	}
-	return a.storeManager.UpdateNote(input)
-}
-
-func (a *App) DeleteNote(id string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return errors.New("note id is required")
-	}
-	return a.storeManager.DeleteNote(id)
-}
-
-func (a *App) RestoreNote(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("note id is required")
-	}
-	if err := a.storeManager.RestoreNote(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) PurgeNote(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("note id is required")
-	}
-	if err := a.storeManager.PurgeNote(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) CreateTodo(input store.CreateTodoInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.GroupID = strings.TrimSpace(input.GroupID)
-	input.Title = strings.TrimSpace(input.Title)
-	input.DueDate = strings.TrimSpace(input.DueDate)
-	if input.Title == "" {
-		return nil, errors.New("title is required")
-	}
-	return a.storeManager.CreateTodo(input)
-}
-
-func (a *App) UpdateTodo(input store.UpdateTodoInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if input.DatabasePath != "" && input.DatabasePath != a.configManager.Current().DBPath {
-		return nil, errors.New("database changed")
-	}
-	if strings.TrimSpace(input.ID) == "" {
-		return nil, errors.New("todo id is required")
-	}
-	input.GroupID = strings.TrimSpace(input.GroupID)
-	input.DueDate = strings.TrimSpace(input.DueDate)
-	if strings.TrimSpace(input.Title) == "" {
-		return nil, errors.New("title is required")
-	}
-	return a.storeManager.UpdateTodo(input)
-}
-
-func (a *App) CreateGroup(input store.CreateGroupInput) (*store.Group, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.Name = strings.TrimSpace(input.Name)
-	if input.Name == "" {
-		return nil, errors.New("group name is required")
-	}
-	return a.storeManager.CreateGroup(input)
-}
-
-func (a *App) UpdateGroup(input store.UpdateGroupInput) (*store.Group, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.ID = strings.TrimSpace(input.ID)
-	input.Name = strings.TrimSpace(input.Name)
-	if input.ID == "" {
-		return nil, errors.New("group id is required")
-	}
-	if input.Name == "" {
-		return nil, errors.New("group name is required")
-	}
-	return a.storeManager.UpdateGroup(input)
-}
-
-func (a *App) DeleteGroup(input store.DeleteGroupInput) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.ID = strings.TrimSpace(input.ID)
-	if input.ID == "" {
-		return nil, errors.New("group id is required")
-	}
-	if err := a.storeManager.DeleteGroup(input); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) RestoreGroup(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("group id is required")
-	}
-	if err := a.storeManager.RestoreGroup(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) PurgeGroup(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("group id is required")
-	}
-	if err := a.storeManager.PurgeGroup(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) DeleteTodo(id string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if strings.TrimSpace(id) == "" {
-		return errors.New("todo id is required")
-	}
-	return a.storeManager.DeleteTodo(id)
-}
-
-func (a *App) RestoreTodo(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if err := a.storeManager.RestoreTodo(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) PurgeTodo(id string) (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if err := a.storeManager.PurgeTodo(id); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) PurgeTrash() (*BootstrapResponse, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := a.storeManager.PurgeTrash(); err != nil {
-		return nil, err
-	}
-	return a.getBootstrap()
-}
-
-func (a *App) ToggleTodoCompleted(id string) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("todo id is required")
-	}
-	return a.storeManager.ToggleTodoCompleted(id)
-}
-
-func (a *App) CreateTodoSubitem(input store.CreateTodoSubitemInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.Content = strings.TrimSpace(input.Content)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.Content == "" {
-		return nil, errors.New("subitem content is required")
-	}
-	return a.storeManager.CreateTodoSubitem(input)
-}
-
-func (a *App) DeleteTodoSubitems(input store.DeleteTodoSubitemsInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if len(input.IDs) == 0 {
-		return nil, errors.New("at least one subitem id is required")
-	}
-	return a.storeManager.DeleteTodoSubitems(input)
-}
-
-func (a *App) ToggleTodoSubitemCompleted(input store.ToggleTodoSubitemInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.ID = strings.TrimSpace(input.ID)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.ID == "" {
-		return nil, errors.New("subitem id is required")
-	}
-	return a.storeManager.ToggleTodoSubitemCompleted(input)
-}
-
-func (a *App) UpdateTodoSubitem(input store.UpdateTodoSubitemInput) (*store.Todo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	input.TodoID = strings.TrimSpace(input.TodoID)
-	input.ID = strings.TrimSpace(input.ID)
-	input.Content = strings.TrimSpace(input.Content)
-	if input.TodoID == "" {
-		return nil, errors.New("todo id is required")
-	}
-	if input.ID == "" {
-		return nil, errors.New("subitem id is required")
-	}
-	if input.Content == "" {
-		return nil, errors.New("subitem content is required")
-	}
-	return a.storeManager.UpdateTodoSubitem(input)
 }
 
 func (a *App) UpdateStorageDirectory(path string, copyData bool) (*BootstrapResponse, error) {
@@ -707,6 +277,7 @@ func (a *App) UpdateStorageDirectory(path string, copyData bool) (*BootstrapResp
 	}
 	previous := a.storeManager
 	a.storeManager = candidate
+	a.pendingReminders = nil
 	_ = previous.Close()
 	return a.getBootstrap()
 }
@@ -715,6 +286,15 @@ func (a *App) UpdateLanguage(language string) (*BootstrapResponse, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, err := a.configManager.UpdateLanguage(language); err != nil {
+		return nil, err
+	}
+	return a.getBootstrap()
+}
+
+func (a *App) UpdateMinimizeToTray(enabled bool) (*BootstrapResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, err := a.configManager.UpdateMinimizeToTray(enabled); err != nil {
 		return nil, err
 	}
 	return a.getBootstrap()
@@ -737,13 +317,4 @@ func (a *App) SelectStorageDirectory() (string, error) {
 	}
 
 	return strings.TrimSpace(selected), nil
-}
-
-type BootstrapResponse struct {
-	DesktopTransparencySupported bool             `json:"desktopTransparencySupported"`
-	Config                       config.AppConfig `json:"config"`
-	Groups                       []store.Group    `json:"groups"`
-	Todos                        []store.Todo     `json:"todos"`
-	Notes                        []store.Note     `json:"notes"`
-	Trash                        store.TrashData  `json:"trash"`
 }

@@ -1,13 +1,31 @@
-import type { BootstrapResponse, ExportNoteDocumentInput, ExportNoteMarkdownInput, ImportNoteMarkdownInput, Note, NoteDraft, NoteUpdateInput, Todo, TodoDraft, TodoGroup, TodoUpdateInput } from '../types';
+import type {
+  BootstrapResponse,
+  ExportNoteDocumentInput,
+  ExportNoteMarkdownInput,
+  ImportNoteMarkdownInput,
+  Note,
+  NoteDraft,
+  NoteUpdateInput,
+  ReminderEvent,
+  Todo,
+  TodoDraft,
+  TodoGroup,
+  TodoUpdateInput,
+  UpdateCheckResult,
+  UpdateProgress,
+} from '../types';
 
 declare global {
   interface Window {
-    runtime?: { EventsOnMultiple: (event: string, callback: () => void, count: number) => () => void };
+    runtime?: {
+      EventsOnMultiple: (event: string, callback: (...args: unknown[]) => void, count: number) => () => void;
+    };
     go?: {
       main?: {
         App?: {
           FrontendReady: () => Promise<void>;
           ConfirmClose: () => Promise<void>;
+          ConfirmHideToTray?: () => Promise<void>;
           SetDesktopMode: (enabled: boolean) => Promise<void>;
           SetWindowAlwaysOnTop: (enabled: boolean) => Promise<void>;
           SetDesktopTransparency: (value: number) => Promise<void>;
@@ -15,6 +33,7 @@ declare global {
           GetBootstrap: () => Promise<BootstrapResponse>;
           ListGroups: () => Promise<TodoGroup[]>;
           UpdateGroup: (payload: { id: string; name: string }) => Promise<TodoGroup>;
+          ReorderGroups?: (payload: { ids: string[] }) => Promise<TodoGroup[]>;
           DeleteGroup: (payload: { id: string; deleteTodos: boolean }) => Promise<BootstrapResponse>;
           ListTodos: () => Promise<Todo[]>;
           ListNotes: () => Promise<Note[]>;
@@ -29,6 +48,10 @@ declare global {
           CreateGroup: (payload: { name: string }) => Promise<TodoGroup>;
           CreateTodo: (payload: Partial<TodoDraft>) => Promise<Todo>;
           UpdateTodo: (payload: TodoUpdateInput) => Promise<Todo>;
+          ReorderTodos?: (payload: { groupId: string; ids: string[] }) => Promise<Todo[]>;
+          SnoozeTodoReminder?: (payload: { databasePath: string; id: string; reminderAt: string }) => Promise<Todo>;
+          GetPendingReminders?: () => Promise<ReminderEvent[]>;
+          DismissReminder?: (todoId: string, reminderAt: string) => Promise<void>;
           DeleteTodo: (id: string) => Promise<void>;
           RestoreTodo: (id: string) => Promise<BootstrapResponse>;
           PurgeTodo: (id: string) => Promise<BootstrapResponse>;
@@ -42,7 +65,13 @@ declare global {
           UpdateTodoSubitem: (payload: { todoId: string; id: string; content: string }) => Promise<Todo>;
           UpdateStorageDirectory: (path: string, copyData: boolean) => Promise<BootstrapResponse>;
           UpdateLanguage: (language: string) => Promise<BootstrapResponse>;
+          UpdateMinimizeToTray?: (enabled: boolean) => Promise<BootstrapResponse>;
           SelectStorageDirectory: () => Promise<string>;
+          CheckForUpdate?: () => Promise<UpdateCheckResult>;
+          DownloadUpdate?: () => Promise<string>;
+          CancelUpdateDownload?: () => Promise<void>;
+          PrepareAndInstallUpdate?: () => Promise<void>;
+          OpenReleaseURL?: (url: string) => Promise<void>;
         };
       };
     };
@@ -65,7 +94,28 @@ export const backend = {
     void binding.FrontendReady();
     return unsubscribe;
   },
+  onHideRequested: (callback: () => void) => {
+    if (!window.runtime?.EventsOnMultiple) return () => {};
+    return window.runtime.EventsOnMultiple('app:hide-requested', callback, -1);
+  },
+  onReminderTriggered: (callback: (event: ReminderEvent) => void) => {
+    if (!window.runtime?.EventsOnMultiple) return () => {};
+    return window.runtime.EventsOnMultiple('app:reminder-triggered', (payload) => {
+      if (payload && typeof payload === 'object') {
+        callback(payload as ReminderEvent);
+      }
+    }, -1);
+  },
+  onUpdateProgress: (callback: (progress: UpdateProgress) => void) => {
+    if (!window.runtime?.EventsOnMultiple) return () => {};
+    return window.runtime.EventsOnMultiple('app:update-progress', (payload) => {
+      if (payload && typeof payload === 'object') {
+        callback(payload as UpdateProgress);
+      }
+    }, -1);
+  },
   confirmClose: () => appBinding().ConfirmClose(),
+  confirmHideToTray: () => appBinding().ConfirmHideToTray?.() ?? Promise.resolve(),
   setDesktopMode: (enabled: boolean) => appBinding().SetDesktopMode(enabled),
   setWindowAlwaysOnTop: (enabled: boolean) => appBinding().SetWindowAlwaysOnTop(enabled),
   setDesktopTransparency: (value: number) => appBinding().SetDesktopTransparency(value),
@@ -81,10 +131,19 @@ export const backend = {
   restoreNote: (id: string) => appBinding().RestoreNote(id),
   purgeNote: (id: string) => appBinding().PurgeNote(id),
   updateGroup: (payload: { id: string; name: string }) => appBinding().UpdateGroup(payload),
+  reorderGroups: (payload: { ids: string[] }) => appBinding().ReorderGroups?.(payload) ?? Promise.resolve([]),
   deleteGroup: (payload: { id: string; deleteTodos: boolean }) => appBinding().DeleteGroup(payload),
   createGroup: (payload: { name: string }) => appBinding().CreateGroup(payload),
   createTodo: (payload: Partial<TodoDraft>) => appBinding().CreateTodo(payload),
   updateTodo: (payload: TodoUpdateInput) => appBinding().UpdateTodo(payload),
+  reorderTodos: (payload: { groupId: string; ids: string[] }) => appBinding().ReorderTodos?.(payload) ?? Promise.resolve([]),
+  snoozeTodoReminder: (payload: { databasePath: string; id: string; reminderAt: string }) => {
+    const binding = appBinding();
+    if (binding.SnoozeTodoReminder) return binding.SnoozeTodoReminder(payload);
+    return Promise.reject(new Error('snooze reminder unavailable'));
+  },
+  getPendingReminders: () => window.go?.main?.App?.GetPendingReminders?.() ?? Promise.resolve([]),
+  dismissReminder: (todoId: string, reminderAt: string) => window.go?.main?.App?.DismissReminder?.(todoId, reminderAt) ?? Promise.resolve(),
   deleteTodo: (id: string) => appBinding().DeleteTodo(id),
   restoreTodo: (id: string) => appBinding().RestoreTodo(id),
   purgeTodo: (id: string) => appBinding().PurgeTodo(id),
@@ -98,5 +157,23 @@ export const backend = {
   updateSubitem: (payload: { todoId: string; id: string; content: string }) => appBinding().UpdateTodoSubitem(payload),
   updateStorageDirectory: (path: string, copyData: boolean) => appBinding().UpdateStorageDirectory(path, copyData),
   updateLanguage: (language: string) => appBinding().UpdateLanguage(language),
+  updateMinimizeToTray: (enabled: boolean) => appBinding().UpdateMinimizeToTray?.(enabled) ?? appBinding().GetBootstrap(),
   selectStorageDirectory: () => appBinding().SelectStorageDirectory(),
+  checkForUpdate: () => {
+    const binding = appBinding();
+    if (binding.CheckForUpdate) return binding.CheckForUpdate();
+    return Promise.reject(new Error('update check unavailable'));
+  },
+  downloadUpdate: () => {
+    const binding = appBinding();
+    if (binding.DownloadUpdate) return binding.DownloadUpdate();
+    return Promise.reject(new Error('update download unavailable'));
+  },
+  cancelUpdateDownload: () => window.go?.main?.App?.CancelUpdateDownload?.() ?? Promise.resolve(),
+  prepareAndInstallUpdate: () => {
+    const binding = appBinding();
+    if (binding.PrepareAndInstallUpdate) return binding.PrepareAndInstallUpdate();
+    return Promise.reject(new Error('update install unavailable'));
+  },
+  openReleaseURL: (url: string) => appBinding().OpenReleaseURL?.(url) ?? Promise.resolve(),
 };

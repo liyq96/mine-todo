@@ -1,0 +1,132 @@
+:root {
+  color-scheme: light;
+  --font-sans: "Segoe UI Variable Text", "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-display: "Segoe UI Variable Display", "SF Pro Display", "Segoe UI", "PingFang SC", sans-serif;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 18px;
+  --text-xl: 28px;
+  --text-display: 30px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --radius-compact: 6px;
+  --radius-panel: 12px;
+  --radius-calendar-day: 40%;
+  --radius-settings-dialog: 20px;
+  --radius-pill: 999px;
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  font-weight: var(--weight-regular);
+  color: var(--color-171717);
+  background: var(--color-ffffff);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --line: #e6e6ea;
+  --line-soft: rgba(60, 60, 67, 0.08);
+  --text-soft: #555760;
+  --text-faint: #6d6f79;
+  --fill: #f3f3f5;
+  --fill-strong: #eaeaee;
+  --accent: #4f5663;
+  --accent-hover: #3c424c;
+  --accent-soft: #e1e4e8;
+  --accent-muted: #eef0f2;
+  --accent-rgb: 79, 86, 99;
+  --favorite: #d99a00;
+  --favorite-rgb: 217, 154, 0;
+  --priority-q1: #f26063;
+  --priority-q1-rgb: 242, 96, 99;
+  --priority-q1-ink: #ae353f;
+  --priority-q2: #e7a52a;
+  --priority-q2-rgb: 231, 165, 42;
+  --priority-q2-ink: #8b5d16;
+  --priority-q3: #b398e8;
+  --priority-q3-rgb: 179, 152, 232;
+  --priority-q3-ink: #7551b0;
+  --priority-q4: #4c91ed;
+  --priority-q4-rgb: 76, 145, 237;
+  --priority-q4-ink: #2865b5;
+  --calendar-today-fill: #dfeaf6;
+  --calendar-today-ink: #3e6189;
+  --calendar-selected-line: #7894b4;
+  --calendar-pending-fill: var(--color-ef4444);
+  --todo-tree-gutter: 7px;
+  --todo-tree-icon-size: 18px;
+  --canvas: #f7f7f8;
+  --sidebar-surface: #f4f4f6;
+  --floating-surface: rgba(255, 255, 255, 0.88);
+  --floating-surface-strong: rgba(255, 255, 255, 0.96);
+  --floating-surface-muted: rgba(243, 243, 245, 0.76);
+  --floating-highlight: rgba(255, 255, 255, 0.72);
+  --danger: #ff3b30;
+  --file-markdown: #21857a;
+  --file-word: var(--priority-q4-ink);
+  --file-pdf: var(--color-d92d20);
+  /* centralized raw color tokens (single source for legacy hex values) */
+  --color-0066d6: #3c424c;
+  --color-0a66d6: #3c424c;
+  --color-111827: #111827;
+  --color-171717: #171717;
+  --color-18181b: #18181b;
+  --color-1d1d1f: #1d1d1f;
+  --color-22c55e: #22c55e;
+  --color-3a3a3c: #3a3a3c;
+  --color-50545d: #50545d;
+  --color-6b7280: #6b7280;
+  --color-6e6e73: #6e6e73;
+  --color-70757f: #70757f;
+  --color-7b8190: #7b8190;
+  --color-7f8796: #7f8796;
+  --color-8e8e93: #8e8e93;
+  --color-9ca3af: #9ca3af;
+  --color-a1a1aa: #a1a1aa;
+  --color-b0b0b5: #b0b0b5;
+  --color-c7c7cc: #c7c7cc;
+  --color-cfd4dc: #cfd4dc;
+  --color-d1d5db: #d1d5db;
+  --color-d92d20: #d92d20;
+  --color-d93025: #d93025;
+  --color-e1372d: #e1372d;
+  --color-e9f2ff: #e1e4e8;
+  --color-edf5ff: #eef0f2;
+  --color-eef6ff: #e1e4e8;
+  --color-ef4444: #ef4444;
+  --color-f1f1f2: #f1f1f2;
+  --color-f3f4f6: #f3f4f6;
+  --color-f4f7fb: #f4f7fb;
+  --color-f6f6f7: #f6f6f7;
+  --color-f7f7f8: #f7f7f8;
+  --color-f8f8f8: #f8f8f8;
+  --color-f8f9fb: #f8f9fb;
+  --color-f8fafc: #f8fafc;
+  --color-fafafa: #fafafa;
+  --color-fafafc: #fafafc;
+  --color-fbfbfc: #fbfbfc;
+  --color-ffd2cc: #ffd2cc;
+  --color-fff2f0: #fff2f0;
+  --color-ffffff: #ffffff;
+}
+
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100vh;
+  background: var(--color-ffffff);
+  /* Only the workspace panes scroll; focus must not scroll the outer page. */
+  overflow: clip;
+}
+
+body {
+  min-width: 1080px;
+}
+

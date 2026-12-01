@@ -1,33 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  IconArchive,
   IconCalendarMonth,
-  IconCalendarOff,
   IconCheck,
-  IconClock,
   IconChevronRight,
   IconDots,
-  IconLayoutSidebarRightCollapse,
-  IconFileText,
-  IconFilter,
   IconFlag3,
   IconFolder,
   IconFolderOpen,
+  IconLayoutSidebarRightCollapse,
   IconListCheck,
   IconNote,
   IconPencil,
-  IconPinFilled,
   IconPlus,
   IconSettings,
   IconStarFilled,
-  IconTag,
   IconTrash,
 } from '@tabler/icons-react';
-import { AnchoredPopover } from '../_primitives/AnchoredPopover';
 import type { NoteFilter, TodoSmartView, WorkspaceMode } from '../../appTypes';
-import { TODO_PRIORITIES, TODO_PRIORITY_RANK } from '../../lib/priorities';
 import { matchesTodoView } from '../../lib/productivity';
 import type { Note, Todo, TodoGroup, TodoPriority } from '../../types';
+import { SidebarFilterMenu } from './SidebarFilterMenu';
+import { SidebarNoteList } from './SidebarNoteList';
+
+type DragPayload =
+  | { kind: 'group'; id: string }
+  | { kind: 'todo'; id: string; groupId: string };
+
+type DropTarget =
+  | { kind: 'group'; id: string; position: 'before' | 'after' }
+  | { kind: 'group-into'; id: string }
+  | { kind: 'todo'; id: string; groupId: string; position: 'before' | 'after' };
 
 type SidebarCopy = {
   setting: string;
@@ -106,13 +108,21 @@ type TodoSidebarProps = {
   onCreateGroup: (name: string) => void;
   onCreateTodo: (groupID?: string) => void;
   onRenameGroup: (id: string, name: string) => void;
+  onReorderGroups: (ids: string[]) => void;
+  onReorderTodos: (groupID: string, ids: string[]) => void;
   onRequestDeleteGroup: (group: TodoGroup) => void;
   onOpenTrash: () => void;
 };
 
-function noteExcerpt(note: Note, fallback: string) {
-  const plainText = note.contentMarkdown.replace(/[#>*_`~-]/g, ' ').replace(/\s+/g, ' ').trim();
-  return plainText || fallback;
+function reorderList(ids: string[], movingId: string, targetId: string, position: 'before' | 'after') {
+  const withoutMoving = ids.filter((id) => id !== movingId);
+  const targetIndex = withoutMoving.indexOf(targetId);
+  if (targetIndex < 0) {
+    return [...withoutMoving, movingId];
+  }
+  const insertAt = position === 'before' ? targetIndex : targetIndex + 1;
+  withoutMoving.splice(insertAt, 0, movingId);
+  return withoutMoving;
 }
 
 export function TodoSidebar({
@@ -148,11 +158,16 @@ export function TodoSidebar({
   onCreateGroup,
   onCreateTodo,
   onRenameGroup,
+  onReorderGroups,
+  onReorderTodos,
   onRequestDeleteGroup,
   onOpenTrash,
 }: TodoSidebarProps) {
   const sidebarRef = useRef<HTMLElement | null>(null);
   const createMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragPayload | null>(null);
+  const [dragging, setDragging] = useState<DragPayload | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [isAddingGroup, setIsAddingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -178,9 +193,10 @@ export function TodoSidebar({
         && (priorityFilter === 'all' || todo.priority === priorityFilter)
         && (!selectedTag || todo.tags.includes(selectedTag)))
       .sort((left, right) => {
-        return Number(right.isFavorite) - Number(left.isFavorite)
-          || TODO_PRIORITY_RANK[left.priority] - TODO_PRIORITY_RANK[right.priority]
-          || new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
+        const leftOrder = left.sortOrder ?? 0;
+        const rightOrder = right.sortOrder ?? 0;
+        if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+        return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
       }),
     [priorityFilter, selectedTag, smartView, todos],
   );
@@ -231,6 +247,12 @@ export function TodoSidebar({
     };
   }, []);
 
+  function clearDragState() {
+    dragRef.current = null;
+    setDragging(null);
+    setDropTarget(null);
+  }
+
   function submitGroup() {
     const nextName = groupName.trim();
     if (!nextName) return;
@@ -253,145 +275,65 @@ export function TodoSidebar({
     );
   }
 
-  function renderFilterPopover() {
-    return (
-      <AnchoredPopover
-        open={isFilterMenuOpen}
-        onOpenChange={(open) => {
-          setIsFilterMenuOpen(open);
-          if (open) setIsCreateMenuOpen(false);
-        }}
-        contentClassName="sidebar-filter-menu"
-        ariaLabel={copy.filterTitle}
-        trigger={(
-          <button
-            type="button"
-            className={`sidebar-filter-button ${activeFilterCount ? 'is-active' : ''}`}
-            aria-label={copy.filterTitle}
-            title={copy.filterTitle}
-            aria-pressed={activeFilterCount > 0}
-          >
-            <IconFilter size={15} stroke={2} aria-hidden="true" />
-            {activeFilterCount ? <span className="sidebar-filter-button__count" aria-hidden="true">{activeFilterCount}</span> : null}
-          </button>
-        )}
-      >
-        <div className="sidebar-filter-menu__header">
-          <strong>{copy.filterTitle}</strong>
-          {activeFilterCount ? <span>{activeFilterCount}</span> : null}
-        </div>
-
-        <section className="sidebar-filter-menu__section">
-          <p>{mode === 'todos' ? copy.filterViews : copy.filterScope}</p>
-          <div className="sidebar-filter-menu__options" role="group" aria-label={mode === 'todos' ? copy.filterViews : copy.filterScope}>
-            {mode === 'todos' ? (
-              (['all', 'today', 'upcoming', 'overdue', 'no-date', 'completed', 'archived'] as TodoSmartView[]).map((view) => (
-                <button
-                  key={view}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={smartView === view}
-                  className={`sidebar-filter-option ${smartView === view ? 'is-active' : ''}`}
-                  onClick={() => setSmartView(view)}
-                >
-                  <span className="sidebar-filter-option__icon" aria-hidden="true">
-                    {view === 'today' || view === 'upcoming' ? <IconClock size={15} stroke={2} /> : null}
-                    {view === 'no-date' ? <IconCalendarOff size={15} stroke={2} /> : null}
-                    {view === 'completed' ? <IconCheck size={15} stroke={2} /> : null}
-                    {view === 'archived' ? <IconArchive size={15} stroke={2} /> : null}
-                    {view === 'all' || view === 'overdue' ? <IconListCheck size={15} stroke={2} /> : null}
-                  </span>
-                  <span>{copy.smartViews[view]}</span>
-                  {smartView === view ? <IconCheck className="sidebar-filter-option__check" size={14} stroke={2.4} aria-hidden="true" /> : null}
-                </button>
-              ))
-            ) : (
-              (['active', 'favorites', 'archived'] as NoteFilter[]).map((filter) => (
-                <button
-                  key={filter}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={noteFilter === filter}
-                  className={`sidebar-filter-option ${noteFilter === filter ? 'is-active' : ''}`}
-                  onClick={() => setNoteFilter(filter)}
-                >
-                  <span className={`sidebar-filter-option__icon ${filter === 'favorites' ? 'is-favorite' : ''}`} aria-hidden="true">
-                    {filter === 'active' ? <IconFileText size={15} stroke={2} /> : null}
-                    {filter === 'favorites' ? <IconStarFilled size={15} /> : null}
-                    {filter === 'archived' ? <IconArchive size={15} stroke={2} /> : null}
-                  </span>
-                  <span>{filter === 'active' ? copy.activeNotes : filter === 'favorites' ? copy.favoriteNotes : copy.archivedNotes}</span>
-                  {noteFilter === filter ? <IconCheck className="sidebar-filter-option__check" size={14} stroke={2.4} aria-hidden="true" /> : null}
-                </button>
-              ))
-            )}
-          </div>
-        </section>
-
-        {mode === 'todos' ? (
-          <section className="sidebar-filter-menu__section">
-            <p>{copy.priorityLabel}</p>
-            <div className="sidebar-filter-menu__options" role="group" aria-label={copy.priorityLabel}>
-              {(['all', ...TODO_PRIORITIES] as const).map((priority) => (
-                <button
-                  key={priority}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={priorityFilter === priority}
-                  className={`sidebar-filter-option ${priorityFilter === priority ? 'is-active' : ''}`}
-                  onClick={() => setPriorityFilter(priority)}
-                >
-                  <span className={`sidebar-filter-option__icon ${priority !== 'all' ? `sidebar-filter-option__icon--priority is-priority-${priority}` : ''}`} aria-hidden="true">
-                    <IconFlag3 size={15} stroke={2} />
-                  </span>
-                  <span>{priority === 'all' ? copy.allPriorities : copy.priorities[priority]}</span>
-                  {priorityFilter === priority ? <IconCheck className="sidebar-filter-option__check" size={14} stroke={2.4} aria-hidden="true" /> : null}
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : null}
-
-        {allTags.length ? (
-          <section className="sidebar-filter-menu__section">
-            <p>{copy.tagsTitle}</p>
-            <div className="sidebar-filter-menu__options sidebar-filter-menu__tags" role="group" aria-label={copy.tagsTitle}>
-              <button type="button" role="menuitemradio" aria-checked={!selectedTag} className={`sidebar-filter-option ${!selectedTag ? 'is-active' : ''}`} onClick={() => setSelectedTag('')}>
-                <span className="sidebar-filter-option__icon" aria-hidden="true"><IconTag size={15} stroke={2} /></span>
-                <span>{copy.allTags}</span>
-                {!selectedTag ? <IconCheck className="sidebar-filter-option__check" size={14} stroke={2.4} aria-hidden="true" /> : null}
-              </button>
-              {allTags.map((tag) => (
-                <button key={tag} type="button" role="menuitemradio" aria-checked={selectedTag === tag} className={`sidebar-filter-option ${selectedTag === tag ? 'is-active' : ''}`} onClick={() => setSelectedTag(tag)}>
-                  <span className="sidebar-filter-option__icon" aria-hidden="true"><IconTag size={15} stroke={2} /></span>
-                  <span>#{tag}</span>
-                  {selectedTag === tag ? <IconCheck className="sidebar-filter-option__check" size={14} stroke={2.4} aria-hidden="true" /> : null}
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : null}
-
-        {activeFilterCount ? (
-          <button
-            type="button"
-            role="menuitem"
-            className="sidebar-filter-menu__clear"
-            onClick={() => {
-              setSelectedTag('');
-              if (mode === 'todos') {
-                setSmartView('all');
-                setPriorityFilter('all');
-              }
-              else setNoteFilter('active');
-            }}
-          >
-            {copy.clearFilters}
-          </button>
-        ) : null}
-      </AnchoredPopover>
-    );
+  function handleGroupDrop(targetGroupId: string, position: 'before' | 'after') {
+    const payload = dragRef.current;
+    clearDragState();
+    if (!payload) return;
+    if (payload.kind === 'group') {
+      if (payload.id === targetGroupId || payload.id === 'default') return;
+      const customIds = groups.filter((group) => group.id !== 'default').map((group) => group.id);
+      const nextCustomIds = targetGroupId === 'default'
+        ? [payload.id, ...customIds.filter((id) => id !== payload.id)]
+        : reorderList(customIds, payload.id, targetGroupId, position);
+      onReorderGroups(['default', ...nextCustomIds]);
+      return;
+    }
+    if (payload.kind === 'todo') {
+      const targetItems = (groupedTodos.get(targetGroupId) ?? []).map((item) => item.id).filter((id) => id !== payload.id);
+      onReorderTodos(targetGroupId, [payload.id, ...targetItems]);
+    }
   }
+
+  function handleTodoDrop(targetGroupId: string, targetTodoId: string, position: 'before' | 'after') {
+    const payload = dragRef.current;
+    clearDragState();
+    if (!payload || payload.kind !== 'todo') return;
+    if (payload.id === targetTodoId && payload.groupId === targetGroupId) return;
+    const currentGroupIds = (groupedTodos.get(targetGroupId) ?? []).map((item) => item.id);
+    const nextIds = reorderList(currentGroupIds, payload.id, targetTodoId, position);
+    onReorderTodos(targetGroupId, nextIds);
+  }
+
+  const filterMenu = (
+    <SidebarFilterMenu
+      mode={mode}
+      open={isFilterMenuOpen}
+      activeFilterCount={activeFilterCount}
+      smartView={smartView}
+      priorityFilter={priorityFilter}
+      noteFilter={noteFilter}
+      selectedTag={selectedTag}
+      allTags={allTags}
+      copy={copy}
+      onOpenChange={(open) => {
+        setIsFilterMenuOpen(open);
+        if (open) setIsCreateMenuOpen(false);
+      }}
+      onSmartViewChange={setSmartView}
+      onPriorityFilterChange={setPriorityFilter}
+      onNoteFilterChange={setNoteFilter}
+      onTagChange={setSelectedTag}
+      onClearFilters={() => {
+        setSelectedTag('');
+        if (mode === 'todos') {
+          setSmartView('all');
+          setPriorityFilter('all');
+        } else {
+          setNoteFilter('active');
+        }
+      }}
+    />
+  );
 
   return (
     <aside ref={sidebarRef} className="sidebar">
@@ -442,7 +384,7 @@ export function TodoSidebar({
             <div className="group-panel__header">
               <span>{copy.groupsTitle}</span>
               <div ref={createMenuRef} className="group-panel__actions">
-                {renderFilterPopover()}
+                {filterMenu}
                 <button type="button" className="group-panel__add" onClick={() => { setIsCreateMenuOpen((current) => !current); setIsFilterMenuOpen(false); setIsAddingGroup(false); setGroupName(''); setMenuGroupId(null); }} title={copy.createMenuTitle} aria-label={copy.createMenuTitle} aria-haspopup="menu" aria-expanded={isCreateMenuOpen}>
                   <IconPlus size={16} stroke={2.2} aria-hidden="true" />
                 </button>
@@ -473,11 +415,53 @@ export function TodoSidebar({
               const isEditingGroup = editingGroupId === group.id;
               const isCollapsed = collapsedGroupIds.includes(group.id);
               const isActiveGroup = activeGroupId === group.id;
+              const isGroupDragging = dragging?.kind === 'group' && dragging.id === group.id;
+              const groupDropClass = dropTarget?.kind === 'group' && dropTarget.id === group.id
+                ? (dropTarget.position === 'before' ? 'is-drag-over-before' : 'is-drag-over-after')
+                : dropTarget?.kind === 'group-into' && dropTarget.id === group.id ? 'is-drop-group' : '';
 
               if ((smartView !== 'all' || selectedTag) && items.length === 0) return null;
               return (
-                <section key={group.id} className="group-section">
-                  <div className={`group-row ${isActiveGroup ? 'is-focused' : ''}`}>
+                <section key={group.id} className="group-section" data-group-id={group.id}>
+                  <div
+                    className={`group-row ${isActiveGroup ? 'is-focused' : ''} ${isGroupDragging ? 'is-dragging' : ''} ${groupDropClass}`}
+                    draggable={!isDefaultGroup && !isEditingGroup && !saving}
+                    onDragStart={(event) => {
+                      if (isDefaultGroup || isEditingGroup || saving) return;
+                      const payload: DragPayload = { kind: 'group', id: group.id };
+                      dragRef.current = payload;
+                      setDragging(payload);
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', `group:${group.id}`);
+                    }}
+                    onDragOver={(event) => {
+                      const payload = dragRef.current;
+                      if (!payload) return;
+                      if (payload.kind === 'group' && payload.id !== group.id) {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        setDropTarget({ kind: 'group', id: group.id, position });
+                      } else if (payload.kind === 'todo') {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        setDropTarget({ kind: 'group-into', id: group.id });
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if ((dropTarget?.kind === 'group' || dropTarget?.kind === 'group-into') && dropTarget.id === group.id) {
+                        setDropTarget(null);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                      handleGroupDrop(group.id, position);
+                    }}
+                    onDragEnd={clearDragState}
+                  >
                     {isEditingGroup ? (
                       <input className="group-row__input" value={editingGroupName} onChange={(event) => setEditingGroupName(event.target.value)} onBlur={submitRenameGroup} onKeyDown={(event) => { if (event.key === 'Enter') submitRenameGroup(); if (event.key === 'Escape') { setEditingGroupId(null); setEditingGroupName(''); } }} autoFocus />
                     ) : (
@@ -508,30 +492,68 @@ export function TodoSidebar({
 
                   <div className={`group-section__todos ${isCollapsed ? 'is-collapsed' : ''}`}>
                     {items.length === 0 ? <p className="group-empty">{copy.emptyGroup}</p> : null}
-                    {items.map((todo) => (
-                      <div key={todo.id} className={`todo-row is-priority-${todo.priority} ${selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''}`}>
-                        <button type="button" className={`check-circle ${todo.isCompleted ? 'is-completed' : ''}`} disabled={togglingTodoIds.includes(todo.id)} aria-busy={togglingTodoIds.includes(todo.id)} onClick={() => onToggleCompleted(todo)} aria-label={todo.title} aria-pressed={todo.isCompleted}>
-                          {todo.isCompleted ? <IconCheck size={9} stroke={2.8} /> : null}
-                        </button>
-                        <button ref={(node) => onRegisterTodoRef(todo.id, node)} type="button" className="todo-row__main" onClick={() => onSelectTodo(todo)}>
-                          <span className="todo-row__content">
-                            <strong>{todo.title || copy.untitledTodo}</strong>
-                            {todo.summary ? <span>{todo.summary}</span> : null}
-                          </span>
-                          <span className="todo-row__meta">
-                            {todo.isFavorite ? <IconStarFilled className="todo-row__favorite" size={13} aria-hidden="true" /> : null}
-                            <span
-                              className={`todo-row__priority is-${todo.priority}`}
-                              title={copy.priorities[todo.priority]}
-                              aria-label={`${copy.priorityLabel}: ${copy.priorities[todo.priority]}`}
-                            >
-                              <IconFlag3 size={13} stroke={1.8} aria-hidden="true" />
+                    {items.map((todo) => {
+                      const isTodoDragging = dragging?.kind === 'todo' && dragging.id === todo.id;
+                      const todoDropClass = dropTarget?.kind === 'todo' && dropTarget.id === todo.id
+                        ? (dropTarget.position === 'before' ? 'is-drag-over-before' : 'is-drag-over-after')
+                        : '';
+                      return (
+                        <div
+                          key={todo.id}
+                          data-todo-id={todo.id}
+                          draggable={!saving}
+                          onDragStart={(event) => {
+                            if (saving) return;
+                            const payload: DragPayload = { kind: 'todo', id: todo.id, groupId: group.id };
+                            dragRef.current = payload;
+                            setDragging(payload);
+                            event.dataTransfer.effectAllowed = 'move';
+                            event.dataTransfer.setData('text/plain', `todo:${todo.id}`);
+                          }}
+                          onDragOver={(event) => {
+                            const payload = dragRef.current;
+                            if (!payload || payload.kind !== 'todo' || payload.id === todo.id) return;
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = 'move';
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                            setDropTarget({ kind: 'todo', id: todo.id, groupId: group.id, position });
+                          }}
+                          onDragLeave={() => {
+                            if (dropTarget?.kind === 'todo' && dropTarget.id === todo.id) setDropTarget(null);
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                            handleTodoDrop(group.id, todo.id, position);
+                          }}
+                          onDragEnd={clearDragState}
+                          className={`todo-row is-priority-${todo.priority} ${selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''} ${isTodoDragging ? 'is-dragging' : ''} ${todoDropClass}`}
+                        >
+                          <button type="button" className={`check-circle ${todo.isCompleted ? 'is-completed' : ''}`} disabled={togglingTodoIds.includes(todo.id)} aria-busy={togglingTodoIds.includes(todo.id)} onClick={() => onToggleCompleted(todo)} aria-label={todo.title} aria-pressed={todo.isCompleted}>
+                            {todo.isCompleted ? <IconCheck size={9} stroke={2.8} /> : null}
+                          </button>
+                          <button ref={(node) => onRegisterTodoRef(todo.id, node)} type="button" className="todo-row__main" onClick={() => onSelectTodo(todo)}>
+                            <span className="todo-row__content">
+                              <strong>{todo.title || copy.untitledTodo}</strong>
+                              {todo.summary ? <span>{todo.summary}</span> : null}
                             </span>
-                            {todo.subitems.length ? <span className="todo-row__badge"><IconListCheck size={11} stroke={2} aria-hidden="true" />{todo.subitems.length}</span> : null}
-                          </span>
-                        </button>
-                      </div>
-                    ))}
+                            <span className="todo-row__meta">
+                              {todo.isFavorite ? <IconStarFilled className="todo-row__favorite" size={13} aria-hidden="true" /> : null}
+                              <span
+                                className={`todo-row__priority is-${todo.priority}`}
+                                title={copy.priorities[todo.priority]}
+                                aria-label={`${copy.priorityLabel}: ${copy.priorities[todo.priority]}`}
+                              >
+                                <IconFlag3 size={13} stroke={1.8} aria-hidden="true" />
+                              </span>
+                              {todo.subitems.length ? <span className="todo-row__badge"><IconListCheck size={11} stroke={2} aria-hidden="true" />{todo.subitems.length}</span> : null}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               );
@@ -539,39 +561,22 @@ export function TodoSidebar({
           </div>
         </>
       ) : (
-        <>
-          <button type="button" className="note-create-button" onClick={onCreateNote} disabled={saving}><IconPlus size={17} stroke={2.2} aria-hidden="true" />{copy.newNote}</button>
-          <div className="notes-panel__header">
-            <span>{copy.notesTitle}</span>
-            <div className="notes-panel__actions">
-              <span className="notes-panel__count">{visibleNotes.length}</span>
-              {renderFilterPopover()}
-            </div>
-          </div>
-          <div className="note-list">
-            {loading ? <p className="empty-state">{copy.loading}</p> : null}
-            {!loading && notes.length === 0 ? <div className="note-list__empty"><IconFileText size={22} stroke={1.7} aria-hidden="true" /><p>{copy.emptyNotes}</p></div> : null}
-            {!loading && notes.length > 0 && visibleNotes.length === 0 ? <div className="note-list__empty"><IconFileText size={22} stroke={1.7} aria-hidden="true" /><p>{copy.emptyNotes}</p></div> : null}
-            {visibleNotes.map((note) => (
-              <button key={note.id} type="button" className={`note-list__item ${selectedNoteId === note.id ? 'is-active' : ''}`} onClick={() => onSelectNote(note)}>
-                <span className="note-list__glyph" aria-hidden="true"><IconFileText size={16} stroke={1.8} /></span>
-                <span className="note-list__copy"><strong>{note.title || copy.untitledNote}</strong><span>{noteExcerpt(note, copy.emptyNotePreview)}</span></span>
-                {note.isPinned || note.isFavorite ? (
-                  <span className="note-list__states" aria-label={[note.isPinned ? copy.pin : '', note.isFavorite ? copy.favorite : ''].filter(Boolean).join(', ')}>
-                    {note.isPinned ? <IconPinFilled className="note-list__state note-list__state--pinned" size={14} aria-hidden="true" /> : null}
-                    {note.isFavorite ? <IconStarFilled className="note-list__state note-list__state--favorite" size={14} aria-hidden="true" /> : null}
-                  </span>
-                ) : null}
-              </button>
-            ))}
-          </div>
-        </>
+        <SidebarNoteList
+          loading={loading}
+          saving={saving}
+          notes={notes}
+          visibleNotes={visibleNotes}
+          selectedNoteId={selectedNoteId}
+          copy={copy}
+          filterMenu={filterMenu}
+          onCreateNote={onCreateNote}
+          onSelectNote={onSelectNote}
+        />
       )}
 
       <button type="button" className="sidebar-trash-button" onClick={onOpenTrash}>
         <IconTrash size={15} stroke={2} aria-hidden="true" />{copy.trash}
       </button>
-
     </aside>
   );
 }

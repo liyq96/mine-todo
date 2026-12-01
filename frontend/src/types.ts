@@ -10,6 +10,7 @@ export interface TodoSubitem {
 export interface TodoGroup {
   id: string;
   name: string;
+  sortOrder?: number;
   isTrashed: boolean;
   trashedAt: string | null;
   createdAt: string;
@@ -50,6 +51,35 @@ export interface ExportNoteDocumentInput extends ExportNoteMarkdownInput {
   format: 'docx' | 'pdf';
 }
 
+export interface ReminderEvent {
+  todoId: string;
+  title: string;
+  summary: string;
+  reminderAt: string;
+  isOverdue: boolean;
+  databasePath: string;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseDate: string;
+  notes: string;
+  releaseUrl: string;
+  assetName: string;
+  assetSize: number;
+  downloadUrl: string;
+  sha256: string;
+  canAutoInstall: boolean;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+}
+
 export interface Todo {
   id: string;
   groupId: string;
@@ -60,6 +90,7 @@ export interface Todo {
   dueDate: string;
   priority: TodoPriority;
   reminderAt: string;
+  sortOrder?: number;
   tags: string[];
   noteIds: string[];
   isFavorite: boolean;
@@ -73,13 +104,18 @@ export interface Todo {
 
 export interface AppConfig {
   desktopTransparency: number;
+  minimizeToTray?: boolean;
   storageDir: string;
   dbPath: string;
   language: 'zh-CN' | 'en-US';
 }
 
 export interface BootstrapResponse {
+  appVersion?: string;
+  appReleaseDate?: string;
   desktopTransparencySupported: boolean;
+  traySupported?: boolean;
+  globalHotkey?: string;
   config: AppConfig;
   groups: TodoGroup[];
   todos: Todo[];

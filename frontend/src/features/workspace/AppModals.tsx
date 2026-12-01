@@ -1,0 +1,420 @@
+import type { CalendarView, Locale, SettingsTab } from '../../appTypes';
+import { APP_INFO, messages } from '../../appMessages';
+import type { UpdateStatus } from '../../hooks/useAppUpdater';
+import type { WorkspaceSearchResult } from '../../lib/productivity';
+import { parseDateKey, startOfDay, startOfMonth } from '../../lib/date';
+import type { AppConfig, Note, ReminderEvent, Todo, TodoGroup, TrashData, UpdateCheckResult, UpdateProgress } from '../../types';
+import { CalendarModal } from '../calendar/CalendarModal';
+import { DueDatePickerModal } from '../calendar/DueDatePickerModal';
+import { DesktopSettingsModal } from '../desktop/DesktopSettingsModal';
+import { ReminderBanner } from '../reminders/ReminderBanner';
+import { GlobalSearchDialog } from '../search/GlobalSearchDialog';
+import { SettingsModal } from '../settings/SettingsModal';
+import { DeleteGroupConfirm } from '../todos/DeleteGroupConfirm';
+import { DeleteTodoConfirm } from '../todos/DeleteTodoConfirm';
+import { TrashModal } from '../trash/TrashModal';
+
+export type TrashKind = 'group' | 'todo' | 'note';
+
+type AppCopy = (typeof messages)[Locale];
+
+type AppModalsProps = {
+  copy: AppCopy;
+  locale: Locale;
+  errorMessage: string;
+  saving: boolean;
+  isDeletingTodo: boolean;
+  config: AppConfig | null;
+  appVersion: string;
+  appReleaseDate: string;
+  traySupported: boolean;
+  updater: {
+    status: UpdateStatus;
+    result: UpdateCheckResult | null;
+    progress: UpdateProgress;
+    error: string;
+    onCheck: () => void;
+    onDownload: () => void;
+    onCancelDownload: () => void;
+    onInstall: () => void;
+    onOpenReleasePage: () => void;
+  };
+  desktopTransparencySupported: boolean;
+  isDesktopMode: boolean;
+  todos: Todo[];
+  notes: Note[];
+  trash: TrashData;
+  transparency: {
+    isOpen: boolean;
+    value: number;
+    saving: boolean;
+    error: string;
+    changeValue: (value: number) => void;
+    close: () => Promise<void>;
+    flush: () => Promise<boolean>;
+  };
+  isGlobalSearchOpen: boolean;
+  onCloseGlobalSearch: () => void;
+  onOpenGlobalSearchResult: (result: WorkspaceSearchResult) => void;
+  settings: {
+    isOpen: boolean;
+    tab: SettingsTab;
+    storageInput: string;
+    isDirectoryConfirmOpen: boolean;
+    onClose: () => void;
+    onTabChange: (tab: SettingsTab) => void;
+    onBrowseStorageDir: () => void;
+    onRequestStorageDirChange: () => void;
+    onChangeLanguage: (language: Locale) => void;
+    onToggleMinimizeToTray: (enabled: boolean) => void;
+    onCloseDirectoryConfirm: () => void;
+    onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
+  };
+  isDeleteConfirmOpen: boolean;
+  onCloseDeleteTodo: () => void;
+  onConfirmDeleteTodo: () => void;
+  isDeleteNoteConfirmOpen: boolean;
+  onCloseDeleteNote: () => void;
+  onConfirmDeleteNote: () => void;
+  groupPendingDelete: TodoGroup | null;
+  deleteGroupTodos: boolean;
+  onDeleteGroupTodosChange: (checked: boolean) => void;
+  onCloseDeleteGroup: () => void;
+  onConfirmDeleteGroup: () => void;
+  isTrashOpen: boolean;
+  isEmptyingTrash: boolean;
+  emptyTrashError: string;
+  onCloseTrash: () => void;
+  onRestoreTrash: (kind: TrashKind, id: string) => void;
+  onPurgeTrash: (kind: TrashKind, id: string) => void;
+  onEmptyTrash: () => Promise<boolean>;
+  undoTrash: { kind: TrashKind; id: string } | null;
+  onDismissUndo: () => void;
+  reminders: ReminderEvent[];
+  onOpenReminderTodo: (todoId: string) => void;
+  onSnoozeReminder: (reminder: ReminderEvent, minutes: number) => void;
+  onCompleteReminder: (reminder: ReminderEvent) => void;
+  onDismissReminder: (reminder: ReminderEvent) => void;
+  dueDatePicker: {
+    isOpen: boolean;
+    cursor: Date;
+    weekdayLabels: string[];
+    cells: Array<{ key: string; value?: string; dayNumber?: number; isBlank: boolean; isSelected?: boolean; isToday?: boolean }>;
+    onClose: () => void;
+    onCursorChange: (next: Date) => void;
+    onPickDate: (value: string) => void;
+  };
+  calendar: {
+    isOpen: boolean;
+    view: CalendarView;
+    periodLabel: string;
+    weekdayLabels: string[];
+    selectedDateTitle: string;
+    selectedDateTodos: Todo[];
+    cells: Array<{ key: string; dayNumber?: number; isBlank: boolean; isOutsideMonth?: boolean; isToday?: boolean; isSelected?: boolean; badgeCount?: number; hasPending?: boolean; todos?: Todo[] }>;
+    onClose: () => void;
+    onViewChange: (view: CalendarView) => void;
+    onShift: (offset: number) => void;
+    onToday: () => void;
+    onSelectDate: (date: Date) => void;
+    onOpenTodo: (todo: Todo) => void;
+    onRescheduleTodo: (todoId: string, targetDateKey: string) => void;
+  };
+};
+
+export function AppModals({
+  copy,
+  locale,
+  errorMessage,
+  saving,
+  isDeletingTodo,
+  config,
+  appVersion,
+  appReleaseDate,
+  traySupported,
+  updater,
+  desktopTransparencySupported,
+  isDesktopMode,
+  todos,
+  notes,
+  trash,
+  transparency,
+  isGlobalSearchOpen,
+  onCloseGlobalSearch,
+  onOpenGlobalSearchResult,
+  settings,
+  isDeleteConfirmOpen,
+  onCloseDeleteTodo,
+  onConfirmDeleteTodo,
+  isDeleteNoteConfirmOpen,
+  onCloseDeleteNote,
+  onConfirmDeleteNote,
+  groupPendingDelete,
+  deleteGroupTodos,
+  onDeleteGroupTodosChange,
+  onCloseDeleteGroup,
+  onConfirmDeleteGroup,
+  isTrashOpen,
+  isEmptyingTrash,
+  emptyTrashError,
+  onCloseTrash,
+  onRestoreTrash,
+  onPurgeTrash,
+  onEmptyTrash,
+  undoTrash,
+  onDismissUndo,
+  reminders,
+  onOpenReminderTodo,
+  onSnoozeReminder,
+  onCompleteReminder,
+  onDismissReminder,
+  dueDatePicker,
+  calendar,
+}: AppModalsProps) {
+  return (
+    <>
+      <DesktopSettingsModal
+        isOpen={isDesktopMode && transparency.isOpen}
+        value={transparency.value}
+        supported={desktopTransparencySupported}
+        saving={transparency.saving}
+        error={transparency.error}
+        copy={{
+          title: copy.desktop.settingsTitle, close: copy.close,
+          transparency: copy.desktop.transparency, hint: copy.desktop.transparencyHint,
+          opaque: copy.desktop.opaque, transparent: copy.desktop.transparent,
+          unsupported: copy.desktop.transparencyUnsupported,
+          saving: copy.saveStatus.saving, retry: copy.retrySave,
+        }}
+        onChange={transparency.changeValue}
+        onClose={() => void transparency.close()}
+        onRetry={() => void transparency.flush()}
+      />
+
+      <GlobalSearchDialog
+        isOpen={isGlobalSearchOpen}
+        todos={todos}
+        notes={notes}
+        copy={{
+          ...copy.productivity.globalSearch,
+          untitledTodo: copy.untitledTodo,
+          untitledNote: copy.untitledNote,
+          emptyTodoPreview: copy.noSummary,
+          emptyNotePreview: copy.emptyNotePreview,
+        }}
+        onClose={onCloseGlobalSearch}
+        onOpenResult={onOpenGlobalSearchResult}
+      />
+
+      <SettingsModal
+        error={errorMessage}
+        isOpen={settings.isOpen}
+        copy={{
+          settingsTitle: copy.settingsTitle,
+          close: copy.close,
+          tabs: copy.tabs,
+          generalTitle: copy.generalTitle,
+          generalDescription: copy.generalDescription,
+          generalDataSection: copy.generalDataSection,
+          generalBasicSection: copy.generalBasicSection,
+          dataTitle: copy.dataTitle,
+          dataDescription: copy.dataDescription,
+          directoryLabel: copy.directoryLabel,
+          chooseDirectory: copy.chooseDirectory,
+          minimizeToTrayTitle: copy.minimizeToTrayTitle,
+          minimizeToTrayDescription: copy.minimizeToTrayDescription,
+          cancel: copy.cancel,
+          saveDirectory: copy.saveDirectory,
+          languageTitle: copy.languageTitle,
+          languageDescription: copy.languageDescription,
+          languageLabel: copy.languageLabel,
+          shortcutsTitle: copy.shortcutsTitle,
+          shortcutsDescription: copy.shortcutsDescription,
+          shortcutGroups: copy.shortcutGroups,
+          aboutTitle: copy.aboutTitle,
+          aboutDescription: copy.aboutDescription,
+          projectName: copy.projectName,
+          version: copy.version,
+          releaseDate: copy.releaseDate,
+          update: copy.update,
+          loading: copy.loading,
+          switchDirectoryTitle: copy.switchDirectoryTitle,
+          switchDirectoryDescription: copy.switchDirectoryDescription,
+          switchDirectoryCopy: copy.switchDirectoryCopy,
+          switchDirectoryCopyHint: copy.switchDirectoryCopyHint,
+          switchDirectoryFresh: copy.switchDirectoryFresh,
+          switchDirectoryFreshHint: copy.switchDirectoryFreshHint,
+          languageOptions: copy.languageOptions,
+        }}
+        locale={locale}
+        settingsTab={settings.tab}
+        config={config}
+        traySupported={traySupported}
+        storageInput={settings.storageInput}
+        saving={saving}
+        isDirectoryConfirmOpen={settings.isDirectoryConfirmOpen}
+        appInfo={{
+          name: APP_INFO.name,
+          version: appVersion || APP_INFO.version,
+          releaseDate: appReleaseDate || APP_INFO.releaseDate,
+        }}
+        updater={updater}
+        onClose={settings.onClose}
+        onTabChange={settings.onTabChange}
+        onBrowseStorageDir={settings.onBrowseStorageDir}
+        onRequestStorageDirChange={settings.onRequestStorageDirChange}
+        onChangeLanguage={settings.onChangeLanguage}
+        onToggleMinimizeToTray={settings.onToggleMinimizeToTray}
+        onCloseDirectoryConfirm={settings.onCloseDirectoryConfirm}
+        onConfirmStorageDir={settings.onConfirmStorageDir}
+      />
+
+      <DeleteTodoConfirm
+        isOpen={isDeleteConfirmOpen}
+        title={copy.confirmDeleteTitle}
+        description={copy.confirmDeleteDescription}
+        cancelLabel={copy.cancel}
+        confirmLabel={copy.confirmDeleteAction}
+        saving={isDeletingTodo}
+        onClose={onCloseDeleteTodo}
+        onConfirm={onConfirmDeleteTodo}
+      />
+
+      <DeleteTodoConfirm
+        isOpen={isDeleteNoteConfirmOpen}
+        title={copy.confirmDeleteNoteTitle}
+        description={copy.confirmDeleteNoteDescription}
+        cancelLabel={copy.cancel}
+        confirmLabel={copy.confirmDeleteNoteAction}
+        saving={saving}
+        onClose={onCloseDeleteNote}
+        onConfirm={onConfirmDeleteNote}
+      />
+
+      <DeleteGroupConfirm
+        isOpen={groupPendingDelete !== null}
+        title={copy.groupDetail.deleteTitle}
+        description={copy.groupDetail.deleteDescription(groupPendingDelete?.name ?? '')}
+        checkboxLabel={copy.groupDetail.deleteCheckbox}
+        hint={copy.groupDetail.deleteHint}
+        checked={deleteGroupTodos}
+        cancelLabel={copy.cancel}
+        confirmLabel={copy.groupDetail.deleteConfirm}
+        saving={saving}
+        onCheckedChange={onDeleteGroupTodosChange}
+        onClose={onCloseDeleteGroup}
+        onConfirm={onConfirmDeleteGroup}
+      />
+
+      <TrashModal
+        isOpen={isTrashOpen}
+        trash={trash}
+        saving={saving}
+        emptying={isEmptyingTrash}
+        emptyError={emptyTrashError}
+        copy={{
+          title: copy.productivity.trashTitle,
+          description: copy.productivity.trashDescription,
+          empty: copy.productivity.trashEmpty,
+          close: copy.close,
+          restore: copy.productivity.restore,
+          purge: copy.productivity.purge,
+          confirmPurge: copy.productivity.confirmPurge,
+          emptyAll: copy.productivity.emptyTrash,
+          emptyConfirmTitle: copy.productivity.emptyTrashTitle,
+          emptyConfirmDescription: copy.productivity.emptyTrashDescription,
+          emptying: copy.productivity.emptyingTrash,
+          itemCount: copy.productivity.trashItemCount,
+          cancel: copy.cancel,
+          groups: copy.productivity.groups,
+          todos: copy.productivity.todos,
+          notes: copy.productivity.notes,
+        }}
+        onClose={onCloseTrash}
+        onRestore={onRestoreTrash}
+        onPurge={onPurgeTrash}
+        onEmpty={onEmptyTrash}
+      />
+
+      {undoTrash ? (
+        <div className="undo-toast" role="status">
+          <span>{copy.productivity.movedToTrash}</span>
+          <button type="button" disabled={saving} onClick={() => onRestoreTrash(undoTrash.kind, undoTrash.id)}>{copy.productivity.undo}</button>
+          <button type="button" onClick={onDismissUndo} aria-label={copy.close}>×</button>
+        </div>
+      ) : null}
+
+      <ReminderBanner
+        reminders={reminders}
+        saving={saving}
+        copy={{
+          dueBadge: copy.productivity.reminderDueBadge,
+          overdueBadge: copy.productivity.reminderOverdueBadge,
+          open: copy.productivity.reminderOpen,
+          snooze5m: copy.productivity.reminderSnooze5m,
+          snooze1h: copy.productivity.reminderSnooze1h,
+          complete: copy.productivity.reminderComplete,
+          dismiss: copy.productivity.reminderDismiss,
+          untitledTodo: copy.untitledTodo,
+        }}
+        onOpen={onOpenReminderTodo}
+        onSnooze={onSnoozeReminder}
+        onComplete={onCompleteReminder}
+        onDismiss={onDismissReminder}
+      />
+
+      <DueDatePickerModal
+        isOpen={dueDatePicker.isOpen}
+        title={copy.chooseDate}
+        monthLabel={new Intl.DateTimeFormat(locale, {
+          year: 'numeric',
+          month: 'long',
+        }).format(dueDatePicker.cursor)}
+        todayLabel={copy.today}
+        clearLabel={copy.clearDate}
+        cancelLabel={copy.cancel}
+        closeLabel={copy.close}
+        weekdayLabels={dueDatePicker.weekdayLabels}
+        cells={dueDatePicker.cells}
+        onClose={dueDatePicker.onClose}
+        onPreviousMonth={() => dueDatePicker.onCursorChange(new Date(dueDatePicker.cursor.getFullYear(), dueDatePicker.cursor.getMonth() - 1, 1))}
+        onToday={() => dueDatePicker.onCursorChange(startOfMonth(new Date()))}
+        onNextMonth={() => dueDatePicker.onCursorChange(new Date(dueDatePicker.cursor.getFullYear(), dueDatePicker.cursor.getMonth() + 1, 1))}
+        onPickDate={dueDatePicker.onPickDate}
+        onClear={() => dueDatePicker.onPickDate('')}
+      />
+
+      <CalendarModal
+        isOpen={calendar.isOpen}
+        copy={{
+          title: copy.calendarTitle,
+          monthView: copy.monthView,
+          weekView: copy.weekView,
+          today: copy.today,
+          close: copy.close,
+          untitledTodo: copy.untitledTodo,
+          noSummary: copy.noSummary,
+          noScheduledTodos: copy.noScheduledTodos,
+          dragHint: copy.productivity.calendarDragHint,
+        }}
+        view={calendar.view}
+        periodLabel={calendar.periodLabel}
+        weekdayLabels={calendar.weekdayLabels}
+        selectedDateTitle={calendar.selectedDateTitle}
+        selectedDateTodos={calendar.selectedDateTodos}
+        cells={calendar.cells}
+        onClose={calendar.onClose}
+        onViewChange={calendar.onViewChange}
+        onPrevious={() => calendar.onShift(-1)}
+        onToday={calendar.onToday}
+        onNext={() => calendar.onShift(1)}
+        onSelectDate={(key) => {
+          const nextDate = parseDateKey(key);
+          if (nextDate) calendar.onSelectDate(startOfDay(nextDate));
+        }}
+        onOpenTodo={calendar.onOpenTodo}
+        onRescheduleTodo={calendar.onRescheduleTodo}
+      />
+    </>
+  );
+}

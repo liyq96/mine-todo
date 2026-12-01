@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -18,6 +19,7 @@ type AppConfig struct {
 	DBPath              string `json:"dbPath"`
 	Language            string `json:"language"`
 	DesktopTransparency int    `json:"desktopTransparency"`
+	MinimizeToTray      bool   `json:"minimizeToTray"`
 }
 
 type Manager struct {
@@ -67,6 +69,7 @@ func (m *Manager) PrepareStorageDir(storageDir string) (*AppConfig, error) {
 		DBPath:              filepath.Join(storageDir, "todo.db"),
 		Language:            normalizeLanguage(m.current.Language),
 		DesktopTransparency: m.current.DesktopTransparency,
+		MinimizeToTray:      m.current.MinimizeToTray,
 	}
 
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
@@ -110,15 +113,40 @@ func (m *Manager) UpdateDesktopTransparency(value int) error {
 	return nil
 }
 
+func (m *Manager) UpdateMinimizeToTray(enabled bool) (*AppConfig, error) {
+	cfg := m.Current()
+	cfg.MinimizeToTray = enabled
+	if err := m.persist(cfg); err != nil {
+		return nil, err
+	}
+	m.current = cfg
+	return m.Current(), nil
+}
+
 func (m *Manager) loadOrCreate() (*AppConfig, error) {
 	content, err := os.ReadFile(m.configFile)
 	if err == nil {
-		var cfg AppConfig
-		if err := json.Unmarshal(content, &cfg); err != nil {
+		var raw struct {
+			StorageDir          string `json:"storageDir"`
+			DBPath              string `json:"dbPath"`
+			Language            string `json:"language"`
+			DesktopTransparency int    `json:"desktopTransparency"`
+			MinimizeToTray      *bool  `json:"minimizeToTray"`
+		}
+		if err := json.Unmarshal(content, &raw); err != nil {
 			return nil, fmt.Errorf("parse config: %w", err)
 		}
-		cfg.Language = normalizeLanguage(cfg.Language)
-		cfg.DesktopTransparency = max(0, min(80, cfg.DesktopTransparency))
+		minimizeToTray := defaultMinimizeToTray()
+		if raw.MinimizeToTray != nil {
+			minimizeToTray = *raw.MinimizeToTray
+		}
+		cfg := AppConfig{
+			StorageDir:          raw.StorageDir,
+			DBPath:              raw.DBPath,
+			Language:            normalizeLanguage(raw.Language),
+			DesktopTransparency: max(0, min(80, raw.DesktopTransparency)),
+			MinimizeToTray:      minimizeToTray,
+		}
 		if err := ensureStorageDir(cfg.StorageDir); err != nil {
 			return nil, err
 		}
@@ -136,9 +164,10 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 
 	defaultStorageDir := filepath.Join(baseDir, configDirName, "data")
 	cfg := &AppConfig{
-		StorageDir: defaultStorageDir,
-		DBPath:     filepath.Join(defaultStorageDir, "todo.db"),
-		Language:   defaultLanguage(),
+		StorageDir:     defaultStorageDir,
+		DBPath:         filepath.Join(defaultStorageDir, "todo.db"),
+		Language:       defaultLanguage(),
+		MinimizeToTray: defaultMinimizeToTray(),
 	}
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
 		return nil, err
@@ -148,6 +177,10 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+func defaultMinimizeToTray() bool {
+	return runtime.GOOS == "windows"
 }
 
 func (m *Manager) persist(cfg *AppConfig) error {

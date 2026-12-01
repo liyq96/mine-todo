@@ -106,6 +106,21 @@ export function useSettingsController({
     }
   }
 
+  async function handleToggleMinimizeToTray(enabled: boolean) {
+    try {
+      setSaving(true);
+      if (!(await beforeChange())) return;
+      const data = await backend.updateMinimizeToTray(enabled);
+      applyBootstrap(data);
+      setError('');
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+    } finally {
+      afterChange();
+      setSaving(false);
+    }
+  }
+
   return {
     storageInput,
     setStorageInput,
@@ -121,5 +136,6 @@ export function useSettingsController({
     handleConfirmStorageDir,
     handleBrowseStorageDir,
     handleChangeLanguage,
+    handleToggleMinimizeToTray,
   };
 }

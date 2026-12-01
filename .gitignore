@@ -37,6 +37,7 @@ docs/other/
 .vscode/
 .DS_Store
 Thumbs.db
+AGENTS.md
 
 # Temporary or backup files
 *.orig

@@ -59,9 +59,12 @@ export function fromTodo(todo: Todo): TodoDraft {
 }
 
 export function sortTodos(items: Todo[]) {
-  return [...items].sort(
-    (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
-  );
+  return [...items].sort((left, right) => {
+    const leftOrder = left.sortOrder ?? 0;
+    const rightOrder = right.sortOrder ?? 0;
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
+  });
 }
 
 export function readError(err: unknown, fallback: string) {

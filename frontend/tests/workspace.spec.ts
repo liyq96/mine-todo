@@ -5,12 +5,16 @@ import type { AppConfig, Note, NoteDraft, Todo, TodoDraft } from '../src/types';
 type TodoUpdate = Omit<TodoDraft, 'isCompleted' | 'subitems'> & { id: string; databasePath: string };
 type NoteUpdate = NoteDraft & { id: string; databasePath: string };
 type TestState = {
-  config: AppConfig; todos: Todo[]; notes: Note[];
+  config: AppConfig; groups: Array<{ id: string; name: string; sortOrder: number; isTrashed: boolean; trashedAt: string | null; createdAt: string; updatedAt: string }>; todos: Todo[]; notes: Note[];
   todoWrites: TodoUpdate[]; noteWrites: NoteUpdate[];
   delayNote: boolean; failSaves: boolean; releaseNote: (() => void) | null;
-  closeHandler: (() => void) | null; ready: boolean; closed: number;
+  closeHandler: (() => void) | null; hideHandler: (() => void) | null; reminderHandler: ((event: unknown) => void) | null;
+  updateProgressHandler: ((progress: { downloaded: number; total: number; percent: number }) => void) | null;
+  updateChecks: number; updateDownloads: number; updateInstalls: number;
+  ready: boolean; closed: number; hiddenToTray: number;
   notificationPermission: NotificationPermission; notificationFails: boolean;
   notifications: string[]; reminderTick: (() => void) | null;
+  snoozedReminders: Array<{ id: string; reminderAt: string }>;
   delayStorage: boolean; releaseStorage: (() => void) | null;
   markdownResult: 'ok' | 'cancel' | 'fail'; markdownImportCalls: number;
   markdownExports: Array<{ title: string; contentMarkdown: string }>;
@@ -25,14 +29,22 @@ declare global { interface Window { testState: TestState } }
 async function fixture(page: Page, mode = '') {
   await page.addInitScript((mode) => {
     const stamp = '2026-11-09T00:00:00Z';
-    const base: Omit<Todo, 'id' | 'title'> = { groupId: 'default', summary: '', detailMarkdown: 'original todo body', isCompleted: false, dueDate: '', priority: 'q4', reminderAt: '', tags: [], noteIds: [], isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, subitems: [], createdAt: stamp, updatedAt: stamp };
+    const base: Omit<Todo, 'id' | 'title'> = { groupId: 'default', summary: '', detailMarkdown: 'original todo body', isCompleted: false, dueDate: '', priority: 'q4', reminderAt: '', sortOrder: 0, tags: [], noteIds: [], isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, subitems: [], createdAt: stamp, updatedAt: stamp };
     const noteBase: Omit<Note, 'id' | 'title'> = { contentMarkdown: 'original note body', tags: [], todoIds: [], internalLinks: [], isPinned: false, isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp };
     const state: TestState = window.testState = {
-      config: { language: 'zh-CN', storageDir: 'C:/source', dbPath: 'C:/source/todo.db', desktopTransparency: 0 },
-      todos: [{ ...base, id: 'todo-a', title: '待办 A', reminderAt: ['reminder', 'permission'].includes(mode) ? '2000-01-01T00:00:00Z' : '' }, { ...base, id: 'todo-b', title: '待办 B' }],
+      config: { language: 'zh-CN', storageDir: 'C:/source', dbPath: 'C:/source/todo.db', desktopTransparency: 0, minimizeToTray: true },
+      groups: mode === 'reorder'
+        ? [
+          { id: 'default', name: '默认分组', sortOrder: 0, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp },
+          { id: 'group-work', name: '工作', sortOrder: 1, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp },
+          { id: 'group-life', name: '生活', sortOrder: 2, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp },
+        ]
+        : [{ id: 'default', name: '默认分组', sortOrder: 0, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp }],
+      todos: [{ ...base, id: 'todo-a', title: '待办 A', sortOrder: 1, reminderAt: ['reminder', 'permission'].includes(mode) ? '2000-01-01T00:00:00Z' : '' }, { ...base, id: 'todo-b', title: '待办 B', sortOrder: 2 }],
       notes: [{ ...noteBase, id: 'note-a', title: '笔记 A' }, { ...noteBase, id: 'note-b', title: '笔记 B' }],
       todoWrites: [], noteWrites: [], delayNote: mode === 'note-delay', failSaves: mode === 'save-fail', releaseNote: null,
-      closeHandler: null, ready: false, closed: 0, notificationPermission: mode === 'permission' ? 'denied' : 'granted', notificationFails: false, notifications: [], reminderTick: null,
+      closeHandler: null, hideHandler: null, reminderHandler: null, updateProgressHandler: null, updateChecks: 0, updateDownloads: 0, updateInstalls: 0, ready: false, closed: 0, hiddenToTray: 0,
+      notificationPermission: mode === 'permission' ? 'denied' : 'granted', notificationFails: false, notifications: [], reminderTick: null, snoozedReminders: [],
       delayStorage: mode === 'storage-delay', releaseStorage: null,
       markdownResult: 'ok', markdownImportCalls: 0, markdownExports: [], documentExports: [],
       delayMarkdownImport: mode === 'markdown-delay', releaseMarkdownImport: null,
@@ -90,12 +102,21 @@ async function fixture(page: Page, mode = '') {
       constructor(title: string) { if (state.notificationFails) throw new Error('delivery failed'); state.notifications.push(title); }
     }
     Object.defineProperty(window, 'Notification', { value: TestNotification, configurable: true });
-    const snapshot = () => structuredClone({ desktopTransparencySupported: true, config: state.config, groups: [{ id: 'default', name: '默认分组', isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp }], todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: [], todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
+    const snapshot = () => structuredClone({ desktopTransparencySupported: true, traySupported: true, globalHotkey: 'Alt+Shift+M', config: state.config, groups: state.groups.filter(g => !g.isTrashed), todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: state.groups.filter(g => g.isTrashed), todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
     Object.assign(window, {
-      runtime: { EventsOnMultiple: (_: string, callback: () => void) => { state.closeHandler = callback; return () => { state.closeHandler = null; }; } },
+      runtime: {
+        EventsOnMultiple: (event: string, callback: (...args: unknown[]) => void) => {
+          if (event === 'app:close-requested') { state.closeHandler = () => callback(); return () => { state.closeHandler = null; }; }
+          if (event === 'app:hide-requested') { state.hideHandler = () => callback(); return () => { state.hideHandler = null; }; }
+          if (event === 'app:reminder-triggered') { state.reminderHandler = (payload) => callback(payload); return () => { state.reminderHandler = null; }; }
+          if (event === 'app:update-progress') { state.updateProgressHandler = (payload) => callback(payload); return () => { state.updateProgressHandler = null; }; }
+          return () => {};
+        },
+      },
       go: { main: { App: {
         FrontendReady: async () => { state.ready = true; },
         ConfirmClose: async () => { state.closed += 1; },
+        ConfirmHideToTray: async () => { state.hiddenToTray += 1; },
         SetDesktopMode: async (enabled: boolean) => { if (state.failWindow) throw new Error('window failed'); state.desktopChanges.push(enabled); state.windowTransparency = enabled ? state.config.desktopTransparency : 0; },
         SetWindowAlwaysOnTop: async (enabled: boolean) => { if (state.failWindow) throw new Error('window failed'); state.onTopChanges.push(enabled); },
         SetDesktopTransparency: async (value: number) => {
@@ -109,6 +130,57 @@ async function fixture(page: Page, mode = '') {
         },
         GetBootstrap: async () => snapshot(),
         UpdateLanguage: async (language: AppConfig['language']) => { state.config.language = language; return snapshot(); },
+        UpdateMinimizeToTray: async (enabled: boolean) => { state.config.minimizeToTray = enabled; return snapshot(); },
+        ReorderGroups: async (input: { ids: string[] }) => {
+          const order = new Map<string, number>();
+          order.set('default', 0);
+          let idx = 1;
+          for (const id of input.ids) { if (id !== 'default' && !order.has(id)) order.set(id, idx++); }
+          state.groups = state.groups.map((g) => ({ ...g, sortOrder: order.get(g.id) ?? g.sortOrder })).sort((a, b) => a.sortOrder - b.sortOrder);
+          return structuredClone(state.groups);
+        },
+        ReorderTodos: async (input: { groupId: string; ids: string[] }) => {
+          const order = new Map<string, number>();
+          input.ids.forEach((id, i) => order.set(id, i + 1));
+          state.todos = state.todos.map((t) => order.has(t.id)
+            ? { ...t, groupId: input.groupId || t.groupId, sortOrder: order.get(t.id)! }
+            : t).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          return structuredClone(state.todos.filter((t) => !t.isTrashed));
+        },
+        SnoozeTodoReminder: async (input: { databasePath: string; id: string; reminderAt: string }) => {
+          if (input.databasePath && input.databasePath !== state.config.dbPath) throw new Error('database changed');
+          state.snoozedReminders.push({ id: input.id, reminderAt: input.reminderAt });
+          const todo = state.todos.find((t) => t.id === input.id)!;
+          todo.reminderAt = input.reminderAt;
+          return structuredClone(todo);
+        },
+        GetPendingReminders: async () => [],
+        DismissReminder: async () => {},
+        CheckForUpdate: async () => {
+          state.updateChecks += 1;
+          return {
+            hasUpdate: true,
+            currentVersion: '1.0.0',
+            latestVersion: '1.1.0',
+            releaseDate: '2026-12-01',
+            notes: '- 新增手动检查更新\n- 支持下载校验与重启安装',
+            releaseUrl: 'https://github.com/liyq96/mine-todo/releases/tag/v1.1.0',
+            assetName: 'Mine-Todo-v1.1.0-windows-amd64.exe',
+            assetSize: 38_000_000,
+            downloadUrl: 'https://github.com/liyq96/mine-todo/releases/download/v1.1.0/Mine-Todo-v1.1.0-windows-amd64.exe',
+            sha256: 'abc123',
+            canAutoInstall: true,
+          };
+        },
+        DownloadUpdate: async () => {
+          state.updateDownloads += 1;
+          state.updateProgressHandler?.({ downloaded: 19_000_000, total: 38_000_000, percent: 50 });
+          state.updateProgressHandler?.({ downloaded: 38_000_000, total: 38_000_000, percent: 100 });
+          return 'C:/Temp/Mine-Todo-v1.1.0-windows-amd64.exe';
+        },
+        CancelUpdateDownload: async () => {},
+        PrepareAndInstallUpdate: async () => { state.updateInstalls += 1; },
+        OpenReleaseURL: async () => {},
         UpdateTodo: async (input: TodoUpdate) => {
           if (state.failSaves) throw new Error('save failed');
           if (input.databasePath !== state.config.dbPath) throw new Error('database changed');
@@ -930,4 +1002,119 @@ test('language cards support whole-row selection and keyboard navigation', async
   await page.keyboard.up('ArrowUp');
   await expect(chinese).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath('language-cards.png') });
+});
+
+test('drag and drop reorders groups and todos and moves todos across groups', async ({ page }) => {
+  await fixture(page, 'reorder');
+  const lifeGroup = page.locator('[data-group-id="group-life"] .group-row');
+  const workGroup = page.locator('[data-group-id="group-work"] .group-row');
+  await lifeGroup.dragTo(workGroup, { targetPosition: { x: 40, y: 4 } });
+  await expect.poll(() => page.evaluate(() => window.testState.groups.map((g) => g.id))).toEqual(['default', 'group-life', 'group-work']);
+
+  const todoB = page.locator('.todo-row[data-todo-id="todo-b"]');
+  const todoA = page.locator('.todo-row[data-todo-id="todo-a"]');
+  await todoB.dragTo(todoA, { targetPosition: { x: 40, y: 4 } });
+  await expect.poll(() => page.evaluate(() => window.testState.todos.map((t) => t.id))).toEqual(['todo-b', 'todo-a']);
+
+  await todoB.dragTo(workGroup);
+  await expect.poll(() => page.evaluate(() => window.testState.todos.find((t) => t.id === 'todo-b')?.groupId)).toBe('group-work');
+});
+
+test('calendar board supports dragging a todo onto another date to reschedule', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await fixture(page, 'desktop');
+  await page.getByRole('button', { name: /日历看板/ }).click();
+  const modal = page.locator('.calendar-modal');
+  await expect(modal).toBeVisible();
+  const largeBox = await modal.boundingBox();
+  await page.setViewportSize({ width: 1080, height: 720 });
+  const compactBox = await modal.boundingBox();
+  expect(compactBox!.width).toBeLessThan(largeBox!.width);
+  expect(compactBox!.height).toBeLessThan(largeBox!.height);
+  expect(compactBox!.width).toBeLessThanOrEqual(1080 * 0.82);
+  expect(compactBox!.height).toBeLessThanOrEqual(720 * 0.82);
+  await page.screenshot({ path: testInfo.outputPath('calendar-compact-1080x720.png') });
+  const agendaItem = page.locator('.calendar-agenda__item[data-todo-id="todo-a"]');
+  const targetCell = page.locator('.calendar-cell--day[data-date-key="2026-11-18"]');
+  await expect(agendaItem).toBeVisible();
+  await agendaItem.dragTo(targetCell);
+  await expect.poll(() => page.evaluate(() => window.testState.todos.find((t) => t.id === 'todo-a')?.dueDate)).toBe('2026-11-18');
+  await expect(page.locator('.calendar-cell--day[data-date-key="2026-11-18"].is-selected')).toBeVisible();
+});
+
+test('workspace and mini-window shortcuts support Ctrl+Shift+M, Ctrl+Shift+P, Ctrl+N, and Ctrl+E', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await fixture(page, 'desktop');
+  // Ctrl+E enters and exits todo editing
+  await page.keyboard.press('Control+e');
+  await expect(page.locator('.detail-textarea')).toBeVisible();
+  await page.keyboard.press('Control+e');
+  await expect(page.locator('.preview-content')).toBeVisible();
+
+  // Ctrl+N creates a new todo in todo workspace
+  await page.keyboard.press('Control+n');
+  await expect(page.locator('.todo-row')).toHaveCount(3);
+  await page.keyboard.press('Control+e');
+
+  // Ctrl+Shift+M toggles mini-window mode; Ctrl+Shift+P pins; Ctrl+Shift+M exits
+  await page.keyboard.press('Control+Shift+M');
+  await expect(page.locator('.desktop-workspace')).toBeVisible();
+  await page.keyboard.press('Control+Shift+P');
+  await expect(page.getByRole('button', { name: '取消窗口置顶', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Control+e');
+  await expect(page.locator('.desktop-editor')).toBeVisible();
+  await page.keyboard.press('Control+e');
+  await expect(page.locator('.desktop-editor')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+M');
+  await expect(page.locator('.sidebar')).toBeVisible();
+});
+
+test('reminder banner supports snooze and settings exposes tray minimize toggle with hide-to-tray flush', async ({ page }) => {
+  await fixture(page, 'reminder');
+  const card = page.locator('.reminder-card');
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: '5 分钟后', exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.testState.snoozedReminders.length)).toBe(1);
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByRole('button', { name: '常规', exact: true })).toBeVisible();
+  await expect(page.locator('.settings-group h4')).toHaveText(['数据', '基础']);
+  const traySwitch = page.getByRole('switch', { name: '关闭窗口时最小化到系统托盘', exact: true });
+  await expect(traySwitch.locator('.settings-switch__thumb')).toBeVisible();
+  await expect(traySwitch).toBeChecked();
+  await traySwitch.click();
+  await expect(traySwitch).not.toBeChecked();
+  await expect.poll(() => page.evaluate(() => window.testState.config.minimizeToTray)).toBe(false);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  await page.locator('.detail-textarea').fill('flushed before hide to tray');
+  await page.evaluate(() => window.testState.hideHandler?.());
+  await expect.poll(() => page.evaluate(() => window.testState.hiddenToTray)).toBe(1);
+  expect(await page.evaluate(() => window.testState.todos[0].detailMarkdown)).toBe('flushed before hide to tray');
+});
+
+test('manual update check in About tab downloads and flushes pending edits before installing', async ({ page }) => {
+  await fixture(page);
+  // Startup must never automatically check for updates.
+  expect(await page.evaluate(() => window.testState.updateChecks)).toBe(0);
+
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  await page.locator('.detail-textarea').fill('save before update restart');
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '关于', exact: true }).click();
+  await page.getByRole('button', { name: '检查新版本', exact: true }).click();
+
+  await expect(page.getByText('发现新版本 v1.1.0')).toBeVisible();
+  await expect(page.locator('.update-notes')).toContainText('新增手动检查更新');
+
+  await page.getByRole('button', { name: '下载更新', exact: true }).click();
+  await expect(page.getByRole('button', { name: '重启并安装', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '重启并安装', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.testState.updateInstalls)).toBe(1);
+  expect(await page.evaluate(() => window.testState.todos[0].detailMarkdown)).toBe('save before update restart');
 });

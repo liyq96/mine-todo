@@ -2,16 +2,25 @@ import { IconFolderOpen, IconX } from '@tabler/icons-react';
 import { RadioOptions } from '../_primitives/RadioOptions';
 import { Modal } from '../_primitives/Modal';
 import type { Locale, SettingsTab } from '../../appTypes';
-import type { AppConfig } from '../../types';
+import type { UpdateStatus } from '../../hooks/useAppUpdater';
+import type { AppConfig, UpdateCheckResult, UpdateProgress } from '../../types';
+import { AboutUpdateSection } from './AboutUpdateSection';
+import type { UpdateCopy } from './AboutUpdateSection';
 
 type SettingsCopy = {
   settingsTitle: string;
   close: string;
   tabs: Record<SettingsTab, string>;
+  generalTitle: string;
+  generalDescription: string;
+  generalDataSection: string;
+  generalBasicSection: string;
   dataTitle: string;
   dataDescription: string;
   directoryLabel: string;
   chooseDirectory: string;
+  minimizeToTrayTitle: string;
+  minimizeToTrayDescription: string;
   cancel: string;
   saveDirectory: string;
   languageTitle: string;
@@ -28,6 +37,7 @@ type SettingsCopy = {
   projectName: string;
   version: string;
   releaseDate: string;
+  update: UpdateCopy;
   loading: string;
   switchDirectoryTitle: string;
   switchDirectoryDescription: string;
@@ -51,15 +61,28 @@ type SettingsModalProps = {
   locale: Locale;
   settingsTab: SettingsTab;
   config: AppConfig | null;
+  traySupported: boolean;
   storageInput: string;
   saving: boolean;
   isDirectoryConfirmOpen: boolean;
   appInfo: AppInfo;
+  updater: {
+    status: UpdateStatus;
+    result: UpdateCheckResult | null;
+    progress: UpdateProgress;
+    error: string;
+    onCheck: () => void;
+    onDownload: () => void;
+    onCancelDownload: () => void;
+    onInstall: () => void;
+    onOpenReleasePage: () => void;
+  };
   onClose: () => void;
   onTabChange: (tab: SettingsTab) => void;
   onBrowseStorageDir: () => void;
   onRequestStorageDirChange: () => void;
   onChangeLanguage: (language: Locale) => void;
+  onToggleMinimizeToTray: (enabled: boolean) => void;
   onCloseDirectoryConfirm: () => void;
   onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
 };
@@ -71,15 +94,18 @@ export function SettingsModal({
   locale,
   settingsTab,
   config,
+  traySupported,
   storageInput,
   saving,
   isDirectoryConfirmOpen,
   appInfo,
+  updater,
   onClose,
   onTabChange,
   onBrowseStorageDir,
   onRequestStorageDirChange,
   onChangeLanguage,
+  onToggleMinimizeToTray,
   onCloseDirectoryConfirm,
   onConfirmStorageDir,
 }: SettingsModalProps) {
@@ -110,40 +136,77 @@ export function SettingsModal({
         {settingsTab === 'data' ? (
           <section className="settings-pane">
             <div className="settings-pane__header">
-              <h3>{copy.dataTitle}</h3>
-              <p>{copy.dataDescription}</p>
+              <h3>{copy.generalTitle}</h3>
+              <p>{copy.generalDescription}</p>
             </div>
-            <label className="settings-field">
-              <span>{copy.directoryLabel}</span>
-              <div className="settings-path-row">
-                <div className="settings-path-value" title={storageInput}>
-                  {storageInput || copy.loading}
+
+            <div className="settings-groups">
+              <section className="settings-group">
+                <h4>{copy.generalDataSection}</h4>
+                <div className="settings-group__body">
+                  <div className="settings-group__intro">
+                    <strong>{copy.dataTitle}</strong>
+                    <span>{copy.dataDescription}</span>
+                  </div>
+                  <label className="settings-field">
+                    <span>{copy.directoryLabel}</span>
+                    <div className="settings-path-row">
+                      <div className="settings-path-value" title={storageInput}>
+                        {storageInput || copy.loading}
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-path-action"
+                        onClick={onBrowseStorageDir}
+                        disabled={saving}
+                        aria-label={copy.chooseDirectory}
+                        title={copy.chooseDirectory}
+                      >
+                        <IconFolderOpen size={16} stroke={2} />
+                      </button>
+                    </div>
+                  </label>
+                  <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
+                  <div className="settings-actions">
+                    <button type="button" className="topbar-link" onClick={onClose}>
+                      {copy.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      className="topbar-link"
+                      onClick={onRequestStorageDirChange}
+                      disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
+                    >
+                      {copy.saveDirectory}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="settings-path-action"
-                  onClick={onBrowseStorageDir}
-                  disabled={saving}
-                  aria-label={copy.chooseDirectory}
-                  title={copy.chooseDirectory}
-                >
-                  <IconFolderOpen size={16} stroke={2} />
-                </button>
-              </div>
-            </label>
-            <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
-            <div className="settings-actions">
-              <button type="button" className="topbar-link" onClick={onClose}>
-                {copy.cancel}
-              </button>
-              <button
-                type="button"
-                className="topbar-link"
-                onClick={onRequestStorageDirChange}
-                disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
-              >
-                {copy.saveDirectory}
-              </button>
+              </section>
+
+              {traySupported ? (
+                <section className="settings-group">
+                  <h4>{copy.generalBasicSection}</h4>
+                  <div className="settings-group__list">
+                    <div className="settings-group__row">
+                      <div className="settings-toggle-copy">
+                        <strong>{copy.minimizeToTrayTitle}</strong>
+                        <span>{copy.minimizeToTrayDescription}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(config?.minimizeToTray)}
+                        aria-label={copy.minimizeToTrayTitle}
+                        className="settings-switch"
+                        disabled={saving}
+                        onClick={() => onToggleMinimizeToTray(!config?.minimizeToTray)}
+                      >
+                        <span className="settings-switch__thumb" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
             </div>
           </section>
         ) : null}
@@ -196,19 +259,34 @@ export function SettingsModal({
               <h3>{copy.aboutTitle}</h3>
               <p>{copy.aboutDescription}</p>
             </div>
-            <div className="about-grid">
-              <div className="about-item">
-                <span>{copy.projectName}</span>
-                <strong>{appInfo.name}</strong>
+            <div className="settings-groups">
+              <div className="about-grid">
+                <div className="about-item">
+                  <span>{copy.projectName}</span>
+                  <strong>{appInfo.name}</strong>
+                </div>
+                <div className="about-item">
+                  <span>{copy.version}</span>
+                  <strong>{appInfo.version}</strong>
+                </div>
+                <div className="about-item">
+                  <span>{copy.releaseDate}</span>
+                  <strong>{appInfo.releaseDate}</strong>
+                </div>
               </div>
-              <div className="about-item">
-                <span>{copy.version}</span>
-                <strong>{appInfo.version}</strong>
-              </div>
-              <div className="about-item">
-                <span>{copy.releaseDate}</span>
-                <strong>{appInfo.releaseDate}</strong>
-              </div>
+
+              <AboutUpdateSection
+                status={updater.status}
+                result={updater.result}
+                progress={updater.progress}
+                error={updater.error}
+                copy={copy.update}
+                onCheck={updater.onCheck}
+                onDownload={updater.onDownload}
+                onCancelDownload={updater.onCancelDownload}
+                onInstall={updater.onInstall}
+                onOpenReleasePage={updater.onOpenReleasePage}
+              />
             </div>
           </section>
         ) : null}

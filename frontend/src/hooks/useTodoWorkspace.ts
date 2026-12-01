@@ -19,7 +19,11 @@ export function useTodoWorkspace({
   suspended = false,
 }: UseTodoWorkspaceArgs) {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [appVersion, setAppVersion] = useState('');
+  const [appReleaseDate, setAppReleaseDate] = useState('');
   const [desktopTransparencySupported, setDesktopTransparencySupported] = useState(false);
+  const [traySupported, setTraySupported] = useState(false);
+  const [globalHotkey, setGlobalHotkey] = useState('');
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [todos, setTodos] = useState<Todo[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -91,7 +95,11 @@ export function useTodoWorkspace({
     bootstrapVersionRef.current += 1;
     const previous = todosRef.current.find((item) => item.id === selectedIdRef.current);
     setConfig(data.config);
+    if (data.appVersion) setAppVersion(data.appVersion);
+    if (data.appReleaseDate) setAppReleaseDate(data.appReleaseDate);
     setDesktopTransparencySupported(data.desktopTransparencySupported);
+    setTraySupported(Boolean(data.traySupported));
+    setGlobalHotkey(data.globalHotkey ?? '');
     setGroups(data.groups);
     setTodos(data.todos);
     setNotes(data.notes);
@@ -308,9 +316,101 @@ export function useTodoWorkspace({
     }
   }
 
+  async function handleReorderGroups(ids: string[]) {
+    if (ids.length === 0) return;
+    try {
+      setSaving(true);
+      const updated = await backend.reorderGroups({ ids });
+      if (updated.length > 0) setGroups(updated);
+      setError('');
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReorderTodos(groupID: string, ids: string[]) {
+    if (ids.length === 0) return;
+    if (!(await flushCurrentTodo())) return;
+    try {
+      setSaving(true);
+      const updated = await backend.reorderTodos({ groupId: groupID, ids });
+      if (updated.length > 0) {
+        setTodos(updated);
+        const active = updated.find((item) => item.id === selectedIdRef.current);
+        if (active) {
+          setActiveGroupId(active.groupId);
+          setDraft((current) => ({ ...current, groupId: active.groupId }));
+        }
+      }
+      setError('');
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRescheduleTodo(todoID: string, dueDate: string) {
+    if (!(await flushCurrentTodo())) return false;
+    const target = todosRef.current.find((item) => item.id === todoID);
+    if (!target || target.dueDate.slice(0, 10) === dueDate) return false;
+    try {
+      setSaving(true);
+      const updated = await backend.updateTodo({
+        databasePath: config?.dbPath ?? '',
+        id: target.id,
+        groupId: target.groupId,
+        title: target.title,
+        summary: target.summary,
+        detailMarkdown: target.detailMarkdown,
+        dueDate,
+        priority: target.priority,
+        reminderAt: target.reminderAt,
+        tags: target.tags,
+        noteIds: target.noteIds,
+        isFavorite: target.isFavorite,
+        isArchived: target.isArchived,
+      });
+      syncUpdatedTodo(updated);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSnoozeTodoReminder(todoID: string, reminderAt: string) {
+    if (!(await flushCurrentTodo())) return false;
+    try {
+      setSaving(true);
+      const updated = await backend.snoozeTodoReminder({
+        databasePath: config?.dbPath ?? '',
+        id: todoID,
+        reminderAt,
+      });
+      syncUpdatedTodo(updated);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return {
     setConfig,
+    appVersion,
+    appReleaseDate,
     desktopTransparencySupported,
+    traySupported,
+    globalHotkey,
     saveStatus,
     flushCurrentTodo,
     config,
@@ -344,6 +444,10 @@ export function useTodoWorkspace({
     handleCreateGroup,
     handleRenameGroup,
     handleDeleteGroup,
+    handleReorderGroups,
+    handleReorderTodos,
+    handleRescheduleTodo,
+    handleSnoozeTodoReminder,
     handleCreateTodo,
     handleDeleteTodo,
     handleToggleCompleted,

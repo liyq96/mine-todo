@@ -30,8 +30,6 @@ export function useCalendarState(todos: Todo[], locale: Locale, draftDueDate: st
     return Array.from({ length: 7 }, (_, index) => addDays(start, index));
   }, [calendarCursor, calendarView]);
 
-  const monthCells = useMemo(() => monthCalendarCells(calendarCursor), [calendarCursor]);
-
   const todosByDate = useMemo(() => {
     const grouped = new Map<string, Todo[]>();
     for (const entry of scheduledTodos) {
@@ -89,30 +87,34 @@ export function useCalendarState(todos: Todo[], locale: Locale, draftDueDate: st
     [dueDatePickerMonthCells, selectedDueDate],
   );
 
+  const calendarPeriodLabel = useMemo(
+    () => new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'long',
+    }).format(calendarCursor),
+    [calendarCursor, locale],
+  );
+
   const calendarCells = useMemo(
     () =>
-      (calendarView === 'month' ? monthCells : calendarDays).map((day, index) => {
-        if (!day) {
-          return {
-            key: `blank-${index}`,
-            isBlank: true,
-          };
-        }
-
+      calendarDays.map((day) => {
         const key = dateKey(day);
-        const items = todosByDate.get(key) ?? [];
+        const items = [...(todosByDate.get(key) ?? [])]
+          .sort((left, right) => Number(left.isCompleted) - Number(right.isCompleted));
 
         return {
           key,
           dayNumber: day.getDate(),
           isBlank: false,
+          isOutsideMonth: calendarView === 'month' && day.getMonth() !== calendarCursor.getMonth(),
           isToday: sameDay(day, new Date()),
           isSelected: sameDay(day, selectedCalendarDate),
           badgeCount: items.length,
           hasPending: items.some((todo) => !todo.isCompleted),
+          todos: items,
         };
       }),
-    [calendarDays, calendarView, monthCells, selectedCalendarDate, todosByDate],
+    [calendarCursor, calendarDays, calendarView, selectedCalendarDate, todosByDate],
   );
 
   function openCalendarBoard() {
@@ -152,6 +154,7 @@ export function useCalendarState(todos: Todo[], locale: Locale, draftDueDate: st
     setSelectedCalendarDate,
     selectedDateTodos,
     selectedDateTitle,
+    calendarPeriodLabel,
     weekdayLabels,
     dueDatePickerCells,
     calendarCells,

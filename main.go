@@ -17,6 +17,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("create app: %v", err)
 	}
+	app.trayAutoStart = true
+	app.reminderAutoStart = true
 
 	err = wails.Run(&options.App{
 		Title:            "Mine ToDo",
