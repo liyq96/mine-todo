@@ -10,6 +10,11 @@ on:
         description: 'Release tag (e.g. v1.1.0)'
         required: true
         type: string
+      build_macos:
+        description: 'Build macOS universal package (uncheck to publish Windows-only when macOS runners are busy)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -67,6 +72,7 @@ jobs:
           path: dist/*
 
   build-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -123,6 +129,7 @@ jobs:
 
   publish-release:
     needs: [build-windows, build-macos]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -140,13 +147,23 @@ jobs:
           REPO="${{ github.repository }}"
           mkdir -p release-files
           cp artifacts/release-windows/*.exe release-files/
-          cp artifacts/release-macos/*.zip release-files/
+          if [ -d artifacts/release-macos ] && ls artifacts/release-macos/*.zip >/dev/null 2>&1; then
+            cp artifacts/release-macos/*.zip release-files/
+          fi
           python3 - <<'PY' "$TAG" "$VER" "$DATE" "$REPO"
           import json, pathlib, sys
           tag, ver, date, repo = sys.argv[1:5]
           win = json.loads(pathlib.Path("artifacts/release-windows/windows-amd64.json").read_text(encoding="utf-8-sig"))
-          mac = json.loads(pathlib.Path("artifacts/release-macos/darwin-universal.json").read_text(encoding="utf-8-sig"))
           base = f"https://github.com/{repo}/releases/download/{tag}"
+          assets = {
+              "windows-amd64": {**win, "url": f"{base}/{win['name']}"},
+          }
+          sums_lines = [f"{win['sha256']}  {win['name']}"]
+          mac_meta = pathlib.Path("artifacts/release-macos/darwin-universal.json")
+          if mac_meta.exists():
+              mac = json.loads(mac_meta.read_text(encoding="utf-8-sig"))
+              assets["darwin-universal"] = {**mac, "url": f"{base}/{mac['name']}"}
+              sums_lines.append(f"{mac['sha256']}  {mac['name']}")
           manifest = {
               "version": ver,
               "releaseDate": date,
@@ -155,14 +172,10 @@ jobs:
                   "zh-CN": f"发布版本 v{ver}",
                   "en-US": f"Release v{ver}",
               },
-              "assets": {
-                  "windows-amd64": {**win, "url": f"{base}/{win['name']}"},
-                  "darwin-universal": {**mac, "url": f"{base}/{mac['name']}"},
-              },
+              "assets": assets,
           }
           pathlib.Path("release-files/latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          sums = f"{win['sha256']}  {win['name']}\n{mac['sha256']}  {mac['name']}\n"
-          pathlib.Path("release-files/SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+          pathlib.Path("release-files/SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
           PY
           gh release create "$TAG" release-files/* \
             --title "Mine ToDo $TAG" \
