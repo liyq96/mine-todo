@@ -49,20 +49,39 @@ func ScheduleSelfReplace(currentExe, downloadedExe string, pid int) error {
 
 	scriptDir := filepath.Dir(downloadedExe)
 	scriptPath := filepath.Join(scriptDir, "apply-update.ps1")
+	logPath := filepath.Join(scriptDir, "update.log")
+	targetDir := filepath.Dir(currentExe)
+	stageExe := currentExe + ".new"
 	script := `param(
   [int]$OldPid,
   [string]$TargetExe,
   [string]$NewExe,
+  [string]$StageExe,
   [string]$BackupExe,
-  [string]$WorkDir
+  [string]$TargetDir,
+  [string]$WorkDir,
+  [string]$LogFile
 )
 $ErrorActionPreference = 'Stop'
+function Write-Log([string]$msg) {
+  try { "$(Get-Date -Format 's') $msg" | Add-Content -LiteralPath $LogFile -Encoding UTF8 } catch {}
+}
+Write-Log "start oldPid=$OldPid target=$TargetExe new=$NewExe"
 for ($i = 0; $i -lt 150; $i++) {
   if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 200
 }
+Start-Sleep -Milliseconds 300
+try {
+  if (Test-Path -LiteralPath $StageExe) { Remove-Item -LiteralPath $StageExe -Force }
+  Copy-Item -LiteralPath $NewExe -Destination $StageExe -Force
+  Write-Log "staged new executable"
+} catch {
+  Write-Log "stage failed: $($_.Exception.Message)"
+  exit 1
+}
 $movedBackup = $false
-for ($attempt = 0; $attempt -lt 15; $attempt++) {
+for ($attempt = 0; $attempt -lt 30; $attempt++) {
   try {
     if (Test-Path -LiteralPath $BackupExe) { Remove-Item -LiteralPath $BackupExe -Force }
     Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force
@@ -72,16 +91,29 @@ for ($attempt = 0; $attempt -lt 15; $attempt++) {
     Start-Sleep -Milliseconds 250
   }
 }
-if (-not $movedBackup) { exit 1 }
-try {
-  Move-Item -LiteralPath $NewExe -Destination $TargetExe -Force
-} catch {
-  if (Test-Path -LiteralPath $BackupExe) {
-    Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force
-  }
+if (-not $movedBackup) {
+  Write-Log "backup move failed after retries"
+  Remove-Item -LiteralPath $StageExe -Force -ErrorAction SilentlyContinue
   exit 1
 }
-Start-Process -FilePath $TargetExe
+try {
+  Move-Item -LiteralPath $StageExe -Destination $TargetExe -Force
+  Write-Log "replaced target executable"
+} catch {
+  Write-Log "replace failed: $($_.Exception.Message)"
+  if (Test-Path -LiteralPath $BackupExe) {
+    Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $StageExe -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+try {
+  Start-Process -FilePath $TargetExe -WorkingDirectory $TargetDir -WindowStyle Normal
+  Write-Log "relaunched target executable"
+} catch {
+  Write-Log "relaunch failed: $($_.Exception.Message)"
+  exit 1
+}
 Start-Sleep -Milliseconds 600
 try { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
 `
@@ -89,8 +121,9 @@ try { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyCon
 		return fmt.Errorf("write updater script: %w", err)
 	}
 
+	psExe := resolvePowerShellPath()
 	cmd := exec.Command(
-		"powershell.exe",
+		psExe,
 		"-NoProfile",
 		"-NonInteractive",
 		"-ExecutionPolicy", "Bypass",
@@ -99,17 +132,30 @@ try { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyCon
 		"-OldPid", fmt.Sprintf("%d", pid),
 		"-TargetExe", currentExe,
 		"-NewExe", downloadedExe,
+		"-StageExe", stageExe,
 		"-BackupExe", currentExe+".bak",
+		"-TargetDir", targetDir,
 		"-WorkDir", scriptDir,
+		"-LogFile", logPath,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: 0x00000008 | 0x08000000, // DETACHED_PROCESS | CREATE_NO_WINDOW
+		CreationFlags: 0x00000200 | 0x08000000, // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch updater helper: %w", err)
 	}
 	return nil
+}
+
+func resolvePowerShellPath() string {
+	if root := strings.TrimSpace(os.Getenv("SystemRoot")); root != "" {
+		candidate := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "powershell.exe"
 }
 
 func verifyPEHeader(path string) error {
