@@ -136,6 +136,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           path: artifacts
+          merge-multiple: true
       - name: Generate latest.json and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -145,21 +146,22 @@ jobs:
           VER="${VER#V}"
           DATE="$(date -u +%Y-%m-%d)"
           REPO="${{ github.repository }}"
+          ls -la artifacts
           mkdir -p release-files
-          cp artifacts/release-windows/*.exe release-files/
-          if [ -d artifacts/release-macos ] && ls artifacts/release-macos/*.zip >/dev/null 2>&1; then
-            cp artifacts/release-macos/*.zip release-files/
+          cp artifacts/*.exe release-files/
+          if ls artifacts/*.zip >/dev/null 2>&1; then
+            cp artifacts/*.zip release-files/
           fi
           python3 - <<'PY' "$TAG" "$VER" "$DATE" "$REPO"
           import json, pathlib, sys
           tag, ver, date, repo = sys.argv[1:5]
-          win = json.loads(pathlib.Path("artifacts/release-windows/windows-amd64.json").read_text(encoding="utf-8-sig"))
+          win = json.loads(pathlib.Path("artifacts/windows-amd64.json").read_text(encoding="utf-8-sig"))
           base = f"https://github.com/{repo}/releases/download/{tag}"
           assets = {
               "windows-amd64": {**win, "url": f"{base}/{win['name']}"},
           }
           sums_lines = [f"{win['sha256']}  {win['name']}"]
-          mac_meta = pathlib.Path("artifacts/release-macos/darwin-universal.json")
+          mac_meta = pathlib.Path("artifacts/darwin-universal.json")
           if mac_meta.exists():
               mac = json.loads(mac_meta.read_text(encoding="utf-8-sig"))
               assets["darwin-universal"] = {**mac, "url": f"{base}/{mac['name']}"}
@@ -177,6 +179,11 @@ jobs:
           pathlib.Path("release-files/latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
           pathlib.Path("release-files/SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
           PY
-          gh release create "$TAG" release-files/* \
-            --title "Mine ToDo $TAG" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --target "${{ github.sha }}" \
+              --title "Mine ToDo $TAG" \
+              --generate-notes
+          fi
