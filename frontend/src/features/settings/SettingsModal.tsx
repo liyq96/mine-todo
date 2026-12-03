@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from 'react';
 import { IconFolderOpen, IconX } from '@tabler/icons-react';
 import { RadioOptions } from '../_primitives/RadioOptions';
 import { Modal } from '../_primitives/Modal';
@@ -87,6 +88,11 @@ type SettingsModalProps = {
   onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
 };
 
+type SectionOption = {
+  id: string;
+  label: string;
+};
+
 export function SettingsModal({
   error,
   isOpen,
@@ -109,6 +115,51 @@ export function SettingsModal({
   onCloseDirectoryConfirm,
   onConfirmStorageDir,
 }: SettingsModalProps) {
+  const sections = useMemo<SectionOption[]>(() => {
+    if (settingsTab === 'data') {
+      const items: SectionOption[] = [{ id: 'data', label: copy.generalDataSection }];
+      if (traySupported) {
+        items.push({ id: 'basic', label: copy.generalBasicSection });
+      }
+      items.push({ id: 'language', label: copy.languageTitle });
+      return items;
+    }
+    if (settingsTab === 'shortcuts') {
+      return copy.shortcutGroups.map((group, index) => ({
+        id: `shortcut-${index}`,
+        label: group.title,
+      }));
+    }
+    return [];
+  }, [
+    copy.generalBasicSection,
+    copy.generalDataSection,
+    copy.languageTitle,
+    copy.shortcutGroups,
+    settingsTab,
+    traySupported,
+  ]);
+
+  const [selectedSectionByTab, setSelectedSectionByTab] = useState<Partial<Record<SettingsTab, string>>>({});
+  const currentSectionId = selectedSectionByTab[settingsTab];
+  const activeSectionId = sections.some((item) => item.id === currentSectionId)
+    ? (currentSectionId as string)
+    : (sections[0]?.id ?? '');
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSelectedSectionByTab({});
+    }
+  }, [isOpen]);
+
+  function selectSection(sectionId: string) {
+    setSelectedSectionByTab((current) => ({ ...current, [settingsTab]: sectionId }));
+  }
+
+  const activeShortcutGroup = settingsTab === 'shortcuts'
+    ? copy.shortcutGroups[Math.max(0, Number(activeSectionId.replace('shortcut-', '')) || 0)]
+    : null;
+
   return (
     <Modal title={copy.settingsTitle} open={isOpen} onClose={onClose} contentClassName="settings-modal">
       <div className="settings-modal__header">
@@ -119,7 +170,7 @@ export function SettingsModal({
       </div>
 
       <div className="settings-tabs">
-        {(['data', 'language', 'shortcuts', 'about'] as SettingsTab[]).map((tab) => (
+        {(['data', 'shortcuts', 'about'] as SettingsTab[]).map((tab) => (
           <button
             key={tab}
             type="button"
@@ -131,135 +182,143 @@ export function SettingsModal({
         ))}
       </div>
 
-      <div className="settings-panel">
-        {error && !isDirectoryConfirmOpen ? <div className="error-banner" role="alert">{error}</div> : null}
-        {settingsTab === 'data' ? (
-          <section className="settings-pane">
-            <div className="settings-pane__header">
-              <h3>{copy.generalTitle}</h3>
-              <p>{copy.generalDescription}</p>
-            </div>
+      <div className={`settings-layout${sections.length === 0 ? ' settings-layout--single' : ''}`}>
+        {sections.length > 0 ? (
+          <nav className="settings-subnav" aria-label={copy.tabs[settingsTab]}>
+            {sections.map((section) => {
+              const active = section.id === activeSectionId;
+              return (
+                <button
+                  key={section.id}
+                  type="button"
+                  className={`settings-subnav__item${active ? ' is-active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => selectSection(section.id)}
+                >
+                  {section.label}
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
 
-            <div className="settings-groups">
-              <section className="settings-group">
-                <h4>{copy.generalDataSection}</h4>
-                <div className="settings-group__body">
-                  <div className="settings-group__intro">
-                    <strong>{copy.dataTitle}</strong>
-                    <span>{copy.dataDescription}</span>
-                  </div>
-                  <label className="settings-field">
-                    <span>{copy.directoryLabel}</span>
-                    <div className="settings-path-row">
-                      <div className="settings-path-value" title={storageInput}>
-                        {storageInput || copy.loading}
-                      </div>
-                      <button
-                        type="button"
-                        className="settings-path-action"
-                        onClick={onBrowseStorageDir}
-                        disabled={saving}
-                        aria-label={copy.chooseDirectory}
-                        title={copy.chooseDirectory}
-                      >
-                        <IconFolderOpen size={16} stroke={2} />
-                      </button>
+        <div className="settings-panel">
+          {error && !isDirectoryConfirmOpen ? <div className="error-banner" role="alert">{error}</div> : null}
+
+          {settingsTab === 'data' && activeSectionId === 'data' ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{copy.dataTitle}</h3>
+                <p>{copy.dataDescription}</p>
+              </div>
+
+              <div className="settings-group__body">
+                <label className="settings-field">
+                  <span>{copy.directoryLabel}</span>
+                  <div className="settings-path-row">
+                    <div className="settings-path-value" title={storageInput}>
+                      {storageInput || copy.loading}
                     </div>
-                  </label>
-                  <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
-                  <div className="settings-actions">
-                    <button type="button" className="topbar-link" onClick={onClose}>
-                      {copy.cancel}
-                    </button>
                     <button
                       type="button"
-                      className="topbar-link"
-                      onClick={onRequestStorageDirChange}
-                      disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
+                      className="settings-path-action"
+                      onClick={onBrowseStorageDir}
+                      disabled={saving}
+                      aria-label={copy.chooseDirectory}
+                      title={copy.chooseDirectory}
                     >
-                      {copy.saveDirectory}
+                      <IconFolderOpen size={16} stroke={2} />
                     </button>
                   </div>
+                </label>
+                <div className="settings-meta">{config?.dbPath ?? copy.loading}</div>
+                <div className="settings-actions">
+                  <button type="button" className="topbar-link" onClick={onClose}>
+                    {copy.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-link"
+                    onClick={onRequestStorageDirChange}
+                    disabled={saving || !storageInput.trim() || storageInput.trim() === config?.storageDir}
+                  >
+                    {copy.saveDirectory}
+                  </button>
                 </div>
-              </section>
+              </div>
+            </section>
+          ) : null}
 
-              {traySupported ? (
-                <section className="settings-group">
-                  <h4>{copy.generalBasicSection}</h4>
-                  <div className="settings-group__list">
-                    <div className="settings-group__row">
-                      <div className="settings-toggle-copy">
-                        <strong>{copy.minimizeToTrayTitle}</strong>
-                        <span>{copy.minimizeToTrayDescription}</span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={Boolean(config?.minimizeToTray)}
-                        aria-label={copy.minimizeToTrayTitle}
-                        className="settings-switch"
-                        disabled={saving}
-                        onClick={() => onToggleMinimizeToTray(!config?.minimizeToTray)}
-                      >
-                        <span className="settings-switch__thumb" aria-hidden="true" />
-                      </button>
-                    </div>
+          {settingsTab === 'data' && activeSectionId === 'basic' && traySupported ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{copy.generalBasicSection}</h3>
+                <p>{copy.generalDescription}</p>
+              </div>
+
+              <div className="settings-group__list">
+                <div className="settings-group__row">
+                  <div className="settings-toggle-copy">
+                    <strong>{copy.minimizeToTrayTitle}</strong>
+                    <span>{copy.minimizeToTrayDescription}</span>
                   </div>
-                </section>
-              ) : null}
-            </div>
-          </section>
-        ) : null}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(config?.minimizeToTray)}
+                    aria-label={copy.minimizeToTrayTitle}
+                    className="settings-switch"
+                    disabled={saving}
+                    onClick={() => onToggleMinimizeToTray(!config?.minimizeToTray)}
+                  >
+                    <span className="settings-switch__thumb" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
-        {settingsTab === 'language' ? (
-          <section className="settings-pane">
-            <div className="settings-pane__header">
-              <h3>{copy.languageTitle}</h3>
-              <p>{copy.languageDescription}</p>
-            </div>
-            <RadioOptions
-              label={copy.languageLabel}
-              value={locale}
-              disabled={saving}
-              onChange={onChangeLanguage}
-              options={(['zh-CN', 'en-US'] as Locale[]).map((language) => ({ value: language, ...copy.languageOptions[language] }))}
-            />
-          </section>
-        ) : null}
+          {settingsTab === 'data' && activeSectionId === 'language' ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{copy.languageTitle}</h3>
+                <p>{copy.languageDescription}</p>
+              </div>
+              <RadioOptions
+                label={copy.languageLabel}
+                value={locale}
+                disabled={saving}
+                onChange={onChangeLanguage}
+                options={(['zh-CN', 'en-US'] as Locale[]).map((language) => ({ value: language, ...copy.languageOptions[language] }))}
+              />
+            </section>
+          ) : null}
 
-        {settingsTab === 'shortcuts' ? (
-          <section className="settings-pane">
-            <div className="settings-pane__header">
-              <h3>{copy.shortcutsTitle}</h3>
-              <p>{copy.shortcutsDescription}</p>
-            </div>
-            <div className="shortcut-groups">
-              {copy.shortcutGroups.map((group) => (
-                <section key={group.title} className="shortcut-group">
-                  <h4>{group.title}</h4>
-                  <div className="shortcut-list">
-                    {group.items.map((item) => (
-                      <div key={item.label} className="shortcut-row">
-                        <span>{item.label}</span>
-                        <span className="shortcut-row__keys" aria-label={item.keys.join(' + ')}>
-                          {item.keys.map((key) => <kbd key={key}>{key}</kbd>)}
-                        </span>
-                      </div>
-                    ))}
+          {settingsTab === 'shortcuts' && activeShortcutGroup ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{activeShortcutGroup.title}</h3>
+                <p>{copy.shortcutsDescription}</p>
+              </div>
+              <div className="shortcut-list">
+                {activeShortcutGroup.items.map((item) => (
+                  <div key={item.label} className="shortcut-row">
+                    <span>{item.label}</span>
+                    <span className="shortcut-row__keys" aria-label={item.keys.join(' + ')}>
+                      {item.keys.map((key) => <kbd key={key}>{key}</kbd>)}
+                    </span>
                   </div>
-                </section>
-              ))}
-            </div>
-          </section>
-        ) : null}
+                ))}
+              </div>
+            </section>
+          ) : null}
 
-        {settingsTab === 'about' ? (
-          <section className="settings-pane">
-            <div className="settings-pane__header">
-              <h3>{copy.aboutTitle}</h3>
-              <p>{copy.aboutDescription}</p>
-            </div>
-            <div className="settings-groups">
+          {settingsTab === 'about' ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{copy.aboutTitle}</h3>
+                <p>{copy.aboutDescription}</p>
+              </div>
               <div className="about-grid">
                 <div className="about-item">
                   <span>{copy.projectName}</span>
@@ -274,7 +333,6 @@ export function SettingsModal({
                   <strong>{appInfo.releaseDate}</strong>
                 </div>
               </div>
-
               <AboutUpdateSection
                 status={updater.status}
                 result={updater.result}
@@ -287,9 +345,9 @@ export function SettingsModal({
                 onInstall={updater.onInstall}
                 onOpenReleasePage={updater.onOpenReleasePage}
               />
-            </div>
-          </section>
-        ) : null}
+            </section>
+          ) : null}
+        </div>
       </div>
 
       {isDirectoryConfirmOpen ? (

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { addDays, dateKey, monthCalendarCells, sameDay, startOfDay, startOfMonth, startOfWeek } from '../lib/date';
+import { addDays, dateKey, monthCalendarCells, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInputValue } from '../lib/date';
 import { readError } from '../lib/todos';
 import { backend } from '../lib/wails';
 import type { Locale } from '../appTypes';
@@ -31,7 +31,8 @@ export function useDesktopMode({ todos, locale, beforeChange, afterChange, setEr
     const grouped = new Map<string, Todo[]>();
     for (const todo of todos) {
       if (todo.isArchived || todo.isTrashed || !todo.dueDate) continue;
-      const key = todo.dueDate.slice(0, 10);
+      const key = toDateInputValue(todo.dueDate);
+      if (!key) continue;
       const items = grouped.get(key) ?? [];
       items.push(todo);
       grouped.set(key, items);

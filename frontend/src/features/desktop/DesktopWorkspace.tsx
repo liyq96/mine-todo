@@ -47,13 +47,11 @@ type DesktopWorkspaceProps = {
   onShiftMonth: (offset: number) => void;
   onSelectDate: (date: Date) => void;
   onQuickTitleChange: (value: string) => void;
-  onCreateTodo: () => void;
+  onQuickCreateTodo: () => void;
+  onOpenCreateModal: () => void;
   onEditTodo: (todo: Todo) => void;
   onDeleteTodo: (todo: Todo) => void;
   onToggleTodo: (todo: Todo) => void;
-  onDraftChange: (draft: TodoDraft) => void;
-  onFinishEditing: () => void;
-  onRetrySave: () => void;
   onAddSubitem: (todo: Todo) => void;
   onEditSubitem: (todo: Todo, subitem: TodoSubitem) => void;
   onDeleteSubitem: (todo: Todo, subitem: TodoSubitem) => void;
@@ -126,25 +124,12 @@ export function DesktopWorkspace(props: DesktopWorkspaceProps) {
           <h2>{props.selectedDateTitle}</h2>
           <span>{copy.progress(todos.filter((todo) => todo.isCompleted).length, todos.length)}</span>
         </div>
-        <form className="desktop-quick-add" onSubmit={(event) => { event.preventDefault(); if (props.quickTitle.trim() && !saving) props.onCreateTodo(); }}>
+        <form className="desktop-quick-add" onSubmit={(event) => { event.preventDefault(); if (props.quickTitle.trim() && !saving) props.onQuickCreateTodo(); }}>
           <input value={props.quickTitle} onChange={(event) => props.onQuickTitleChange(event.target.value)} placeholder={copy.addPlaceholder} aria-label={copy.addPlaceholder} readOnly={saving} onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat)) event.preventDefault(); }} />
-          {action(copy.add, <IconPlus size={18} aria-hidden="true" />, props.onCreateTodo, saving || !props.quickTitle.trim())}
+          {action(copy.add, <IconPlus size={18} aria-hidden="true" />, props.onOpenCreateModal, saving)}
         </form>
         {props.error ? <div className="error-banner" role="alert">{props.error}</div> : null}
         <div className="desktop-agenda__scroll">
-          {props.isEditing && selectedId ? (
-            <section className="desktop-editor" aria-label={copy.edit}>
-              <label>{copy.titleLabel}<input autoFocus value={draft.title} onChange={(event) => props.onDraftChange({ ...draft, title: event.target.value })} /></label>
-              <label>{copy.summaryLabel}<input value={draft.summary} onChange={(event) => props.onDraftChange({ ...draft, summary: event.target.value })} /></label>
-              <label>{copy.dateLabel}<input type="date" value={draft.dueDate} onChange={(event) => props.onDraftChange({ ...draft, dueDate: event.target.value })} /></label>
-              <label>{copy.contentLabel}<textarea rows={3} value={draft.detailMarkdown} onChange={(event) => props.onDraftChange({ ...draft, detailMarkdown: event.target.value })} /></label>
-              <div className="desktop-editor__footer">
-                <span role="status">{copy.saveStatus[props.saveStatus]}</span>
-                {props.saveStatus === 'failed' ? <button type="button" className="desktop-text-button" onClick={props.onRetrySave}>{copy.retrySave}</button> : null}
-                <button type="button" className="desktop-text-button" onClick={props.onFinishEditing}>{copy.done}</button>
-              </div>
-            </section>
-          ) : null}
           {props.loading ? <p className="desktop-empty" role="status">{copy.loading}</p> : todos.length === 0 ? (
             <div className="desktop-empty"><p>{copy.empty}</p><span>{copy.emptyHint}</span></div>
           ) : (

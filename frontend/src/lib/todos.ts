@@ -1,5 +1,6 @@
 import type { PendingSubitem } from '../appTypes';
 import type { Todo, TodoDraft } from '../types';
+import { toDateInputValue } from './date';
 
 export const emptyDraft = (): TodoDraft => ({
   groupId: '',
@@ -47,7 +48,7 @@ export function fromTodo(todo: Todo): TodoDraft {
     summary: todo.summary,
     detailMarkdown: todo.detailMarkdown,
     isCompleted: todo.isCompleted,
-    dueDate: todo.dueDate ? todo.dueDate.slice(0, 10) : '',
+    dueDate: toDateInputValue(todo.dueDate),
     priority: todo.priority,
     reminderAt: todo.reminderAt,
     tags: todo.tags,

@@ -89,6 +89,32 @@ func normalizeDateString(value string) interface{} {
 	return value
 }
 
+func normalizeDueDate(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if len(value) >= 10 {
+		prefix := value[:10]
+		if _, err := time.Parse("2006-01-02", prefix); err == nil {
+			return prefix
+		}
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006/01/02",
+		"2006-1-2",
+		"2006/1/2",
+	} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.Format("2006-01-02")
+		}
+	}
+	return value
+}
+
 func nullableString(value sql.NullString) string {
 	if !value.Valid {
 		return ""

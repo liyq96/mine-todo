@@ -351,7 +351,8 @@ select:focus-visible {
 }
 
 .about-item {
-  background: var(--color-f7f7f8);
+  background: var(--color-ffffff);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 14px;
   display: grid;
