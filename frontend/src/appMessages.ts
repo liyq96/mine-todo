@@ -2,8 +2,8 @@ import type { Locale } from './appTypes';
 
 export const APP_INFO = {
   name: 'Mine ToDo',
-  version: '1.0.0',
-  releaseDate: '2026-04-30',
+  version: '1.0.1',
+  releaseDate: '2026-12-02',
 };
 
 export const messages = {
@@ -33,6 +33,8 @@ export const messages = {
       progress: (completed: number, total: number) => `${completed} / ${total} 已完成`,
       emptyHint: '选择日期，或添加这一天的第一项待办。',
       addPlaceholder: '添加当天待办',
+      summaryLabel: '备注',
+      contentLabel: '内容',
       done: '完成编辑',
     },
     setting: '设置',
@@ -114,12 +116,11 @@ export const messages = {
     close: '关闭',
     tabs: {
       data: '常规',
-      language: '语言',
       shortcuts: '快捷键',
       about: '关于',
     },
     generalTitle: '常规设置',
-    generalDescription: '管理本地数据存储位置与基础窗口行为。',
+    generalDescription: '管理本地数据存储位置、窗口行为与界面显示语言。',
     generalDataSection: '数据',
     generalBasicSection: '基础',
     dataTitle: '数据保存目录',
@@ -333,6 +334,8 @@ export const messages = {
       progress: (completed: number, total: number) => `${completed} / ${total} completed`,
       emptyHint: 'Choose a date or add the first todo for this day.',
       addPlaceholder: 'Add a todo for this day',
+      summaryLabel: 'Summary',
+      contentLabel: 'Details',
       done: 'Finish editing',
     },
     setting: 'Settings',
@@ -414,12 +417,11 @@ export const messages = {
     close: 'Close',
     tabs: {
       data: 'General',
-      language: 'Language',
       shortcuts: 'Shortcuts',
       about: 'About',
     },
     generalTitle: 'General',
-    generalDescription: 'Manage local data storage and basic window behavior.',
+    generalDescription: 'Manage local data storage, window behavior, and interface language.',
     generalDataSection: 'Data',
     generalBasicSection: 'Basic',
     dataTitle: 'Data Directory',

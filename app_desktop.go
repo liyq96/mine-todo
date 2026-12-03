@@ -33,6 +33,7 @@ func (a *App) SetDesktopMode(enabled bool) error {
 		}
 		runtime.WindowSetMinSize(ctx, desktopMinWidth, 560)
 		runtime.WindowSetSize(ctx, desktopMinWidth, 760)
+		ensureNativeWindowOnScreen(ctx)
 		if err := a.setWindowTransparency(a.configManager.Current().DesktopTransparency); err != nil {
 			a.restoreWorkspaceWindow(ctx)
 			return err
@@ -59,7 +60,7 @@ func (a *App) restoreWorkspaceWindow(ctx context.Context) {
 	runtime.WindowSetAlwaysOnTop(ctx, false)
 	runtime.WindowSetMinSize(ctx, 1080, 720)
 	runtime.WindowSetSize(ctx, max(1080, bounds.width), max(720, bounds.height))
-	runtime.WindowSetPosition(ctx, bounds.x, bounds.y)
+	restoreNativeWindowPosition(ctx, bounds.x, bounds.y)
 	if bounds.maximised {
 		runtime.WindowMaximise(ctx)
 	}

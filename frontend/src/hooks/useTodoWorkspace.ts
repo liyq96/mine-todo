@@ -166,25 +166,37 @@ export function useTodoWorkspace({
     setActiveGroupId(groupID);
   }
 
-  async function handleCreateTodo(title?: string, fallbackTitle?: string, groupID?: string, dueDate = '') {
+  async function handleCreateTodo(
+    title?: string,
+    fallbackTitle?: string,
+    groupID?: string,
+    dueDate = '',
+    options?: {
+      summary?: string;
+      detailMarkdown?: string;
+      priority?: Todo['priority'];
+      enterEditMode?: boolean;
+    },
+  ) {
     // React state updates do not block another event in the same tick.
-    if (creatingTodoRef.current) return;
+    if (creatingTodoRef.current) return false;
     creatingTodoRef.current = true;
     setIsCreatingTodo(true);
     const baseTitle = fallbackTitle ?? 'New Todo';
     const nextTitle = (title ?? baseTitle).trim() || baseTitle;
     const nextGroupID = groupID ?? activeGroupId ?? groups[0]?.id ?? '';
+    const enterEditMode = options?.enterEditMode ?? true;
 
     setSaving(true);
     try {
-      if (!(await flushCurrentTodo())) return;
+      if (!(await flushCurrentTodo())) return false;
       const created = await backend.createTodo({
         groupId: nextGroupID,
         title: nextTitle,
-        summary: '',
-        detailMarkdown: '',
+        summary: options?.summary?.trim() ?? '',
+        detailMarkdown: options?.detailMarkdown ?? '',
         dueDate,
-        priority: 'q4',
+        priority: options?.priority ?? 'q4',
         reminderAt: '',
         tags: [],
         noteIds: [],
@@ -196,13 +208,55 @@ export function useTodoWorkspace({
       setActiveGroupId(created.groupId);
       setDraft(fromTodo(created));
       if (!groupID) setQuickTitle((current) => current.trim() === nextTitle ? '' : current);
-      setIsEditing(true);
+      setIsEditing(enterEditMode);
       setError('');
+      return true;
     } catch (err) {
       setError(readError(err, unknownErrorText));
+      return false;
     } finally {
       creatingTodoRef.current = false;
       setIsCreatingTodo(false);
+      setSaving(false);
+    }
+  }
+
+  async function handleUpdateTodoFields(
+    todo: Todo,
+    fields: {
+      title: string;
+      summary: string;
+      dueDate: string;
+      priority: Todo['priority'];
+      detailMarkdown: string;
+    },
+  ) {
+    const trimmedTitle = fields.title.trim();
+    if (!trimmedTitle) return false;
+    setSaving(true);
+    try {
+      const updated = await backend.updateTodo({
+        databasePath: config?.dbPath ?? '',
+        id: todo.id,
+        groupId: todo.groupId,
+        title: trimmedTitle,
+        summary: fields.summary.trim(),
+        detailMarkdown: fields.detailMarkdown,
+        dueDate: fields.dueDate,
+        priority: fields.priority,
+        reminderAt: todo.reminderAt,
+        tags: todo.tags,
+        noteIds: todo.noteIds,
+        isFavorite: todo.isFavorite,
+        isArchived: todo.isArchived,
+      });
+      syncUpdatedTodo(updated);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
       setSaving(false);
     }
   }
@@ -449,6 +503,7 @@ export function useTodoWorkspace({
     handleRescheduleTodo,
     handleSnoozeTodoReminder,
     handleCreateTodo,
+    handleUpdateTodoFields,
     handleDeleteTodo,
     handleToggleCompleted,
   };

@@ -421,3 +421,25 @@ func TestExpiredTrashIsPurgedOnOpen(t *testing.T) {
 		t.Fatalf("expected expired trash to be purged, got %+v", trash.Notes)
 	}
 }
+
+func TestNormalizeDueDateOnWriteAndRead(t *testing.T) {
+	manager := newTestManager(t)
+	created, err := manager.CreateTodo(CreateTodoInput{
+		Title:   "Timestamped due date",
+		DueDate: "2026-12-03T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("create todo: %v", err)
+	}
+	if created.DueDate != "2026-12-03" {
+		t.Fatalf("created.DueDate = %q, want %q", created.DueDate, "2026-12-03")
+	}
+	// Simulate a legacy row storing an RFC3339 timestamp directly in SQLite.
+	if _, err := manager.db.Exec(`UPDATE todos SET due_date = ? WHERE id = ?`, "2026-12-05T00:00:00Z", created.ID); err != nil {
+		t.Fatalf("seed legacy due_date: %v", err)
+	}
+	todos, err := manager.ListTodos()
+	if err != nil || len(todos) != 1 || todos[0].DueDate != "2026-12-05" {
+		t.Fatalf("ListTodos normalized DueDate failed: %+v, err %v", todos, err)
+	}
+}

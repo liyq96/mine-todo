@@ -52,7 +52,7 @@ func (m *Manager) listTodos(trashed bool) ([]Todo, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scan todo: %w", err)
 		}
-		todo.DueDate = nullableString(dueDate)
+		todo.DueDate = normalizeDueDate(nullableString(dueDate))
 		todo.ReminderAt = nullableString(reminderAt)
 		todo.Tags = decodeStringList(nullableString(tagsJSON))
 		if trashedAt.Valid {
@@ -76,7 +76,7 @@ func (m *Manager) CreateTodo(input CreateTodoInput) (*Todo, error) {
 	now := time.Now()
 	id := fmt.Sprintf("%d", now.UnixNano())
 	markdown := normalizeMarkdown(input.DetailMarkdown)
-	dueDate := normalizeDateString(input.DueDate)
+	dueDate := normalizeDateString(normalizeDueDate(input.DueDate))
 	groupID, err := m.resolveGroupID(input.GroupID)
 	if err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func (m *Manager) CreateTodo(input CreateTodoInput) (*Todo, error) {
 
 func (m *Manager) UpdateTodo(input UpdateTodoInput) (*Todo, error) {
 	markdown := normalizeMarkdown(input.DetailMarkdown)
-	dueDate := normalizeDateString(input.DueDate)
+	dueDate := normalizeDateString(normalizeDueDate(input.DueDate))
 	groupID, err := m.resolveGroupID(input.GroupID)
 	if err != nil {
 		return nil, err
@@ -297,7 +297,7 @@ func (m *Manager) findByID(id string) (*Todo, error) {
 		}
 		return nil, fmt.Errorf("query todo: %w", err)
 	}
-	todo.DueDate = nullableString(dueDate)
+	todo.DueDate = normalizeDueDate(nullableString(dueDate))
 	todo.ReminderAt = nullableString(reminderAt)
 	todo.Tags = decodeStringList(nullableString(tagsJSON))
 	if trashedAt.Valid {

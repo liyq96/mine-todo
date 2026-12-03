@@ -5,6 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { messages } from './appMessages';
 import type { Locale, WorkspaceMode } from './appTypes';
 import { DesktopWorkspace } from './features/desktop/DesktopWorkspace';
+import type { DesktopTodoModalDraft } from './features/desktop/DesktopTodoModal';
 import { NoteEditorPane } from './features/notes/NoteEditorPane';
 import { TodoDetailPane } from './features/todos/TodoDetailPane';
 import { TodoSidebar } from './features/todos/TodoSidebar';
@@ -24,7 +25,7 @@ import { useTodoScrollSync } from './hooks/useTodoScrollSync';
 import { useTodoWorkspace } from './hooks/useTodoWorkspace';
 import { useTrashActions } from './hooks/useTrashActions';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
-import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay } from './lib/date';
+import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay, toDateInputValue } from './lib/date';
 import { noteBacklinks, renderInternalNoteLinks } from './lib/productivity';
 import type { WorkspaceSearchResult } from './lib/productivity';
 import { backend } from './lib/wails';
@@ -43,6 +44,11 @@ function App() {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [undoTrash, setUndoTrash] = useState<{ kind: TrashKind; id: string } | null>(null);
+  const [desktopTodoModalState, setDesktopTodoModalState] = useState<
+    | { mode: 'create'; draft: DesktopTodoModalDraft }
+    | { mode: 'edit'; todo: Todo; draft: DesktopTodoModalDraft }
+    | null
+  >(null);
 
   const {
     config, setConfig, appVersion, appReleaseDate, desktopTransparencySupported, traySupported, saveStatus, flushCurrentTodo,
@@ -52,7 +58,7 @@ function App() {
     setIsEditing, setIsDeleteConfirmOpen, applyBootstrap, refreshBootstrap, syncUpdatedTodo,
     selectTodo, selectGroup, handleCreateGroup, handleRenameGroup, handleDeleteGroup,
     handleReorderGroups, handleReorderTodos, handleRescheduleTodo, handleSnoozeTodoReminder,
-    handleCreateTodo, handleDeleteTodo, handleToggleCompleted,
+    handleCreateTodo, handleUpdateTodoFields, handleDeleteTodo, handleToggleCompleted,
   } = useTodoWorkspace({
     unknownErrorText: messages['zh-CN'].unknownError as string,
     suspended: isTransitioning,
@@ -192,7 +198,7 @@ function App() {
 
   const isAnyModalOpen = isGlobalSearchOpen || settings.isSettingsOpen || calendar.isCalendarOpen
     || calendar.isDueDatePickerOpen || isTrashOpen || isDeleteConfirmOpen || isDeleteNoteConfirmOpen
-    || groupPendingDelete !== null || transparency.isOpen;
+    || groupPendingDelete !== null || transparency.isOpen || desktopTodoModalState?.mode === 'create';
 
   useWorkspaceShortcuts({
     isDesktopMode: desktop.isDesktopMode,
@@ -202,7 +208,7 @@ function App() {
     onToggleDesktopPin: () => { if (desktop.isDesktopMode && !desktop.isWindowChanging) void desktop.toggleAlwaysOnTop(); },
     onCreatePrimary: () => {
       if (desktop.isDesktopMode) {
-        void handleCreateNewTodo('', undefined, desktop.selectedDateKey);
+        void openDesktopCreateModal('');
       } else if (workspaceMode === 'notes') {
         void flushAllEdits().then((saved) => { if (saved) void createNote(); });
       } else {
@@ -211,11 +217,11 @@ function App() {
     },
     onToggleEditPreview: () => {
       if (desktop.isDesktopMode) {
-        if (isEditing) {
-          void exitEditMode();
+        if (desktopTodoModalState) {
+          setDesktopTodoModalState(null);
         } else {
           const target = desktop.dateTodos.find((item) => item.id === selectedId) ?? desktop.dateTodos[0];
-          if (target) void handleSelectTodo(target).then((saved) => { if (saved) setIsEditing(true); });
+          if (target) void openDesktopEditModal(target);
         }
         return;
       }
@@ -258,6 +264,82 @@ function App() {
     if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
     await handleCreateTodo(title, copy.newTodoTitle as string, groupID, dueDate);
+  }
+
+  async function handleDesktopQuickCreateTodo() {
+    const trimmed = quickTitle.trim();
+    if (!trimmed) return;
+    if (!(await flushAllEdits())) return;
+    clearSubitemEditingState();
+    await handleCreateTodo(trimmed, copy.newTodoTitle as string, undefined, desktop.selectedDateKey, {
+      enterEditMode: false,
+    });
+  }
+
+  async function openDesktopCreateModal(initialTitle = quickTitle) {
+    if (!(await flushAllEdits())) return;
+    clearSubitemEditingState();
+    setIsEditing(false);
+    setDesktopTodoModalState({
+      mode: 'create',
+      draft: {
+        title: initialTitle.trim(),
+        summary: '',
+        dueDate: toDateInputValue(desktop.selectedDateKey),
+        priority: 'q4',
+        detailMarkdown: '',
+      },
+    });
+  }
+
+  async function openDesktopEditModal(todo: Todo) {
+    if (!(await handleSelectTodo(todo))) return;
+    setIsEditing(false);
+    setDesktopTodoModalState({
+      mode: 'edit',
+      todo,
+      draft: {
+        title: todo.title,
+        summary: todo.summary,
+        dueDate: toDateInputValue(todo.dueDate),
+        priority: todo.priority,
+        detailMarkdown: todo.detailMarkdown,
+      },
+    });
+  }
+
+  async function handleDesktopModalSubmit() {
+    if (!desktopTodoModalState) return;
+    const trimmed = desktopTodoModalState.draft.title.trim();
+    if (!trimmed) return;
+    if (!(await flushAllEdits())) return;
+    clearSubitemEditingState();
+
+    if (desktopTodoModalState.mode === 'create') {
+      const created = await handleCreateTodo(
+        trimmed,
+        copy.newTodoTitle as string,
+        undefined,
+        desktopTodoModalState.draft.dueDate,
+        {
+          summary: desktopTodoModalState.draft.summary,
+          detailMarkdown: desktopTodoModalState.draft.detailMarkdown,
+          priority: desktopTodoModalState.draft.priority,
+          enterEditMode: false,
+        },
+      );
+      if (created) {
+        setQuickTitle((current) => (current.trim() === trimmed ? '' : current));
+        setDesktopTodoModalState(null);
+      }
+      return;
+    }
+
+    const latestTodo = todos.find((item) => item.id === desktopTodoModalState.todo.id) ?? desktopTodoModalState.todo;
+    const updated = await handleUpdateTodoFields(latestTodo, desktopTodoModalState.draft);
+    if (updated) {
+      setDesktopTodoModalState(null);
+    }
   }
 
   async function handleConfirmDeleteTodo() {
@@ -404,24 +486,26 @@ function App() {
             pendingSubitems={subitemEditor.pendingSubitems}
             editingSubitemId={subitemEditor.editingSubitemId}
             editingSubitemContent={subitemEditor.editingSubitemContent}
-            onExit={() => void desktop.changeMode(false)}
+            onExit={() => {
+              setDesktopTodoModalState(null);
+              void desktop.changeMode(false);
+            }}
             onOpenSettings={transparency.open}
             onToggleAlwaysOnTop={() => void desktop.toggleAlwaysOnTop()}
             onShiftMonth={desktop.shiftMonth}
             onSelectDate={(date) => void (async () => {
               if (!(await flushAllEdits())) return;
               clearSubitemEditingState();
+              setDesktopTodoModalState(null);
               setIsEditing(false);
               desktop.selectDate(date);
             })()}
             onQuickTitleChange={setQuickTitle}
-            onCreateTodo={() => void handleCreateNewTodo(quickTitle, undefined, desktop.selectedDateKey)}
-            onEditTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsEditing(true); })}
+            onQuickCreateTodo={() => void handleDesktopQuickCreateTodo()}
+            onOpenCreateModal={() => void openDesktopCreateModal(quickTitle)}
+            onEditTodo={(todo) => void openDesktopEditModal(todo)}
             onDeleteTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsDeleteConfirmOpen(true); })}
             onToggleTodo={(todo) => void handleToggleCompleted(todo)}
-            onDraftChange={setDraft}
-            onFinishEditing={() => void exitEditMode()}
-            onRetrySave={() => void flushCurrentTodo()}
             onAddSubitem={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.handleAddSubitemInput(); })}
             onEditSubitem={(todo, subitem) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.startEditingSubitem(subitem); })}
             onDeleteSubitem={(todo, subitem) => void flushSubitems().then((saved) => { if (saved) void subitemEditor.handleDeleteSubitem(subitem.id, todo.id); })}
@@ -681,6 +765,22 @@ function App() {
         }}
         desktopTransparencySupported={desktopTransparencySupported}
         isDesktopMode={desktop.isDesktopMode}
+        desktopTodoModal={{
+          isOpen: desktop.isDesktopMode && desktopTodoModalState !== null,
+          mode: desktopTodoModalState?.mode ?? 'create',
+          draft: desktopTodoModalState?.draft ?? {
+            title: '',
+            summary: '',
+            dueDate: toDateInputValue(desktop.selectedDateKey),
+            priority: 'q4',
+            detailMarkdown: '',
+          },
+          onChange: (next) => {
+            setDesktopTodoModalState((current) => (current ? { ...current, draft: next } : current));
+          },
+          onSubmit: () => void handleDesktopModalSubmit(),
+          onClose: () => setDesktopTodoModalState(null),
+        }}
         todos={todos}
         notes={notes}
         trash={trash}

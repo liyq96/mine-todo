@@ -7,6 +7,8 @@ import type { AppConfig, Note, ReminderEvent, Todo, TodoGroup, TrashData, Update
 import { CalendarModal } from '../calendar/CalendarModal';
 import { DueDatePickerModal } from '../calendar/DueDatePickerModal';
 import { DesktopSettingsModal } from '../desktop/DesktopSettingsModal';
+import { DesktopTodoModal } from '../desktop/DesktopTodoModal';
+import type { DesktopTodoModalDraft } from '../desktop/DesktopTodoModal';
 import { ReminderBanner } from '../reminders/ReminderBanner';
 import { GlobalSearchDialog } from '../search/GlobalSearchDialog';
 import { SettingsModal } from '../settings/SettingsModal';
@@ -41,6 +43,14 @@ type AppModalsProps = {
   };
   desktopTransparencySupported: boolean;
   isDesktopMode: boolean;
+  desktopTodoModal: {
+    isOpen: boolean;
+    mode: 'create' | 'edit';
+    draft: DesktopTodoModalDraft;
+    onChange: (next: DesktopTodoModalDraft) => void;
+    onSubmit: () => void;
+    onClose: () => void;
+  };
   todos: Todo[];
   notes: Note[];
   trash: TrashData;
@@ -135,6 +145,7 @@ export function AppModals({
   updater,
   desktopTransparencySupported,
   isDesktopMode,
+  desktopTodoModal,
   todos,
   notes,
   trash,
@@ -189,6 +200,33 @@ export function AppModals({
         onChange={transparency.changeValue}
         onClose={() => void transparency.close()}
         onRetry={() => void transparency.flush()}
+      />
+
+      <DesktopTodoModal
+        isOpen={desktopTodoModal.isOpen}
+        mode={desktopTodoModal.mode}
+        draft={desktopTodoModal.draft}
+        saving={saving}
+        error={errorMessage}
+        copy={{
+          createTitle: copy.newTodoTitle,
+          editTitle: copy.edit,
+          close: copy.close,
+          titleLabel: copy.titlePlaceholder,
+          titlePlaceholder: copy.titlePlaceholder,
+          summaryLabel: copy.desktop.summaryLabel,
+          summaryPlaceholder: copy.summaryPlaceholder,
+          dateLabel: copy.dueDateLabel,
+          priorityLabel: copy.productivity.priorityLabel,
+          priorities: copy.productivity.priorities,
+          contentLabel: copy.desktop.contentLabel,
+          contentPlaceholder: copy.todoContentPlaceholder,
+          save: copy.saveDirectory,
+          cancel: copy.cancel,
+        }}
+        onChange={desktopTodoModal.onChange}
+        onSubmit={desktopTodoModal.onSubmit}
+        onClose={desktopTodoModal.onClose}
       />
 
       <GlobalSearchDialog

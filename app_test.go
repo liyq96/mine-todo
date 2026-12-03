@@ -119,3 +119,25 @@ func TestStorageCopyPreservesAllDataAndSamePathIsHarmless(t *testing.T) {
 		t.Fatalf("copy changed data: want %s, got %s", want, got)
 	}
 }
+
+func TestCreateTodoPreservesDueDateString(t *testing.T) {
+	app := newTestApp(t)
+	created, err := app.CreateTodo(store.CreateTodoInput{
+		Title:    "mini window quick add",
+		DueDate:  "2026-12-05",
+		Priority: "q4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.DueDate != "2026-12-05" {
+		t.Fatalf("created.DueDate = %q, want %q", created.DueDate, "2026-12-05")
+	}
+	data, err := app.GetBootstrap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Todos) != 1 || data.Todos[0].DueDate != "2026-12-05" {
+		t.Fatalf("bootstrap todos = %+v, want DueDate=2026-12-05", data.Todos)
+	}
+}

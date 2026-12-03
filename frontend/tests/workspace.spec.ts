@@ -69,7 +69,7 @@ async function fixture(page: Page, mode = '') {
     }
     if (mode === 'desktop' || mode === 'desktop-counts') {
       state.todos[0].dueDate = '2026-11-15';
-      state.todos[1].dueDate = '2026-11-16';
+      state.todos[1].dueDate = mode === 'desktop' ? '2026-11-16T00:00:00Z' : '2026-11-16';
     }
     if (mode === 'desktop-counts') {
       state.todos[0].priority = 'q1';
@@ -306,26 +306,70 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   await page.getByRole('button', { name: /^2026年11月16日/ }).click();
   await expect(page.locator('.desktop-tree__branch')).toHaveCount(1);
   await expect(page.locator('[data-todo-id="todo-b"]')).toBeVisible();
-  await page.getByRole('textbox', { name: '添加当天待办', exact: true }).fill('桌面新增');
+  // Enter in quick-add saves directly for the selected calendar date without opening a detail editor.
+  const quickInput = page.getByRole('textbox', { name: '添加当天待办', exact: true });
+  await quickInput.fill('桌面回车直存');
+  await quickInput.press('Enter');
+  await expect(page.locator('.desktop-todo-modal')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面回车直存');
+  expect(await page.evaluate(() => window.testState.todos.at(-1)?.dueDate)).toBe('2026-11-16');
+  const quickCreated = page.locator('[data-todo-id="todo-2"]');
+  await expect(quickCreated).toBeVisible();
+  await quickCreated.getByRole('button', { name: '编辑', exact: true }).click();
+  const todoModal = page.locator('.desktop-todo-modal');
+  await expect(todoModal).toBeVisible();
+  await expect(todoModal.getByLabel('待办日期', { exact: true })).toHaveValue('2026-11-16');
+  await page.screenshot({ path: testInfo.outputPath('desktop-todo-modal-edit.png') });
+  await todoModal.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(todoModal).toHaveCount(0);
+
+  // Even if a stored record carries a timestamp suffix (todo-b), the edit modal still populates YYYY-MM-DD.
+  const timestamped = page.locator('[data-todo-id="todo-b"]');
+  await timestamped.getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(todoModal).toBeVisible();
+  await expect(todoModal.getByLabel('待办日期', { exact: true })).toHaveValue('2026-11-16');
+  await todoModal.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(todoModal).toHaveCount(0);
+
+  // Clicking '+' opens the unified create modal pre-filled with the selected calendar date.
   await page.getByRole('button', { name: '新建待办', exact: true }).click();
-  await expect(page.locator('.desktop-editor')).toBeVisible();
-  await page.getByLabel('标题', { exact: true }).fill('桌面编辑后的标题');
-  await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+  await expect(todoModal).toBeVisible();
+  await expect(todoModal.getByLabel('待办日期', { exact: true })).toHaveValue('2026-11-16');
+  await todoModal.getByLabel('标题', { exact: true }).fill('桌面新增');
+  await page.screenshot({ path: testInfo.outputPath('desktop-todo-modal-create.png') });
+  await todoModal.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(todoModal).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面新增');
+
+  // Clicking the created todo opens the same unified modal in edit mode with Cancel / Save.
+  const created = page.locator('[data-todo-id="todo-3"]');
+  await created.getByRole('button', { name: '桌面新增', exact: true }).click();
+  await expect(todoModal).toBeVisible();
+  await expect(todoModal.getByText('已保存')).toHaveCount(0);
+  await todoModal.getByLabel('标题', { exact: true }).fill('取消不会保存的标题');
+  await todoModal.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(todoModal).toHaveCount(0);
+  expect(await page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面新增');
+
+  await created.getByRole('button', { name: '桌面新增', exact: true }).click();
+  await expect(todoModal).toBeVisible();
+  await todoModal.getByLabel('标题', { exact: true }).fill('桌面编辑后的标题');
+  await todoModal.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(todoModal).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面编辑后的标题');
   expect(await page.evaluate(() => window.testState.todos.at(-1)?.dueDate)).toBe('2026-11-16');
-  const created = page.locator('[data-todo-id="todo-2"]');
   const nextDayBadge = page.getByRole('button', { name: /^2026年11月16日/ }).locator('.desktop-calendar__badge');
-  await expect(nextDayBadge).toHaveText('2');
+  await expect(nextDayBadge).toHaveText('3');
   await expect(created.getByRole('img', { name: '优先级: 不紧急不重要', exact: true })).toBeVisible();
   await created.getByRole('checkbox').check();
   await expect(created.getByRole('checkbox')).toBeChecked();
-  await expect(nextDayBadge).toHaveText('1');
+  await expect(nextDayBadge).toHaveText('2');
   // Delete another row to verify the newly selected ID is used by confirmation.
   await page.locator('[data-todo-id="todo-b"]').getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('button', { name: '移入回收站', exact: true }).click();
   await expect(page.locator('[data-todo-id="todo-b"]')).toHaveCount(0);
   await expect(created).toBeVisible();
-  await expect(nextDayBadge).toHaveCount(0);
+  await expect(nextDayBadge).toHaveText('1');
   await page.getByRole('button', { name: '退出小窗模式', exact: true }).click();
   expect(await page.evaluate(() => window.testState.desktopChanges)).toEqual([true, false, true, false]);
   expect(await page.evaluate(() => window.testState.onTopChanges)).toEqual([true]);
@@ -1063,9 +1107,9 @@ test('workspace and mini-window shortcuts support Ctrl+Shift+M, Ctrl+Shift+P, Ct
   await page.keyboard.press('Control+Shift+P');
   await expect(page.getByRole('button', { name: '取消窗口置顶', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Control+e');
-  await expect(page.locator('.desktop-editor')).toBeVisible();
+  await expect(page.locator('.desktop-todo-modal')).toBeVisible();
   await page.keyboard.press('Control+e');
-  await expect(page.locator('.desktop-editor')).toHaveCount(0);
+  await expect(page.locator('.desktop-todo-modal')).toHaveCount(0);
   await page.keyboard.press('Control+Shift+M');
   await expect(page.locator('.sidebar')).toBeVisible();
 });
@@ -1079,8 +1123,9 @@ test('reminder banner supports snooze and settings exposes tray minimize toggle 
   await expect.poll(() => page.evaluate(() => window.testState.snoozedReminders.length)).toBe(1);
 
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await expect(page.getByRole('button', { name: '常规', exact: true })).toBeVisible();
-  await expect(page.locator('.settings-group h4')).toHaveText(['数据', '基础']);
+  await expect(page.locator('.settings-tab')).toHaveText(['常规', '快捷键', '关于']);
+  await expect(page.locator('.settings-subnav__item')).toHaveText(['数据', '基础', '语言']);
+  await page.locator('.settings-subnav').getByRole('button', { name: '基础', exact: true }).click();
   const traySwitch = page.getByRole('switch', { name: '关闭窗口时最小化到系统托盘', exact: true });
   await expect(traySwitch.locator('.settings-switch__thumb')).toBeVisible();
   await expect(traySwitch).toBeChecked();
@@ -1096,7 +1141,7 @@ test('reminder banner supports snooze and settings exposes tray minimize toggle 
   expect(await page.evaluate(() => window.testState.todos[0].detailMarkdown)).toBe('flushed before hide to tray');
 });
 
-test('manual update check in About tab downloads and flushes pending edits before installing', async ({ page }) => {
+test('manual update check in About tab downloads and flushes pending edits before installing', async ({ page }, testInfo) => {
   await fixture(page);
   // Startup must never automatically check for updates.
   expect(await page.evaluate(() => window.testState.updateChecks)).toBe(0);
@@ -1106,6 +1151,9 @@ test('manual update check in About tab downloads and flushes pending edits befor
 
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: '关于', exact: true }).click();
+  await expect(page.locator('.settings-subnav')).toHaveCount(0);
+  await expect(page.locator('.about-grid')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('settings-about.png') });
   await page.getByRole('button', { name: '检查新版本', exact: true }).click();
 
   await expect(page.getByText('发现新版本 v1.1.0')).toBeVisible();
