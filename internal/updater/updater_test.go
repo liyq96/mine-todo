@@ -6,12 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -172,5 +176,167 @@ func TestClientCheckNoPublishedReleaseTreatedAsUpToDate(t *testing.T) {
 	}
 	if res.CurrentVersion != "1.0.0" || res.LatestVersion != "1.0.0" {
 		t.Fatalf("unexpected versions: %+v", res)
+	}
+}
+
+type failingReader struct {
+	data    []byte
+	offset  int
+	failAt  int
+	failErr error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.offset >= r.failAt {
+		return 0, r.failErr
+	}
+	limit := r.failAt - r.offset
+	if len(p) > limit {
+		p = p[:limit]
+	}
+	n := copy(p, r.data[r.offset:r.failAt])
+	r.offset += n
+	return n, nil
+}
+
+func (r *failingReader) Close() error { return nil }
+
+type stallingReader struct {
+	ctx    context.Context
+	data   []byte
+	offset int
+}
+
+func (r *stallingReader) Read(p []byte) (int, error) {
+	if r.offset < len(r.data) {
+		n := copy(p, r.data[r.offset:])
+		r.offset += n
+		return n, nil
+	}
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func (r *stallingReader) Close() error { return nil }
+
+func TestClientDownloadAutoRetriesWithRangeResume(t *testing.T) {
+	payload := append([]byte("MZ"), []byte(strings.Repeat("resumable-update-chunk-", 512))...)
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	attempts := 0
+	var seenRanges []string
+	client := NewClient("liyq96/mine-todo", "")
+	client.RetryBackoff = 5 * time.Millisecond
+	client.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			rangeHeader := r.Header.Get("Range")
+			seenRanges = append(seenRanges, rangeHeader)
+			if attempts == 1 {
+				// First attempt drops halfway through.
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					Body:          &failingReader{data: payload, failAt: len(payload) / 2, failErr: errors.New("connection reset by peer")},
+					ContentLength: int64(len(payload)),
+				}, nil
+			}
+			// Second attempt resumes using Range header.
+			startStr := strings.TrimSuffix(strings.TrimPrefix(rangeHeader, "bytes="), "-")
+			start, err := strconv.Atoi(startStr)
+			if err != nil || start != len(payload)/2 {
+				t.Fatalf("unexpected Range header on retry: %q", rangeHeader)
+			}
+			rest := payload[start:]
+			headers := make(http.Header)
+			headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(payload)-1, len(payload)))
+			return &http.Response{
+				StatusCode:    http.StatusPartialContent,
+				Header:        headers,
+				Body:          io.NopCloser(bytes.NewReader(rest)),
+				ContentLength: int64(len(rest)),
+			}, nil
+		}),
+	}
+
+	info := &CheckResult{
+		HasUpdate:     true,
+		LatestVersion: "1.0.2",
+		AssetName:     "Mine-Todo-v1.0.2-windows-amd64.exe",
+		AssetSize:     int64(len(payload)),
+		DownloadURL:   "https://github.com/liyq96/mine-todo/releases/download/v1.0.2/Mine-Todo-v1.0.2-windows-amd64.exe",
+		SHA256:        expectedHash,
+	}
+
+	filePath, err := client.Download(context.Background(), info, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("expected Range resume to succeed, got error: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected 2 attempts, got %d (ranges=%v)", attempts, seenRanges)
+	}
+	got, err := os.ReadFile(filePath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed file content mismatch: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestClientDownloadStallTimeoutTriggersAutoResume(t *testing.T) {
+	payload := append([]byte("MZ"), []byte(strings.Repeat("stall-recovery-data-", 256))...)
+	sum := sha256.Sum256(payload)
+	expectedHash := hex.EncodeToString(sum[:])
+
+	attempts := 0
+	client := NewClient("liyq96/mine-todo", "")
+	client.IdleTimeout = 60 * time.Millisecond
+	client.RetryBackoff = 5 * time.Millisecond
+	client.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				// Deliver first 100 bytes, then stall forever until context cancels.
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					Body:          &stallingReader{ctx: r.Context(), data: payload[:100]},
+					ContentLength: int64(len(payload)),
+				}, nil
+			}
+			rangeHeader := r.Header.Get("Range")
+			if rangeHeader != "bytes=100-" {
+				t.Fatalf("expected Range bytes=100- after stall, got %q", rangeHeader)
+			}
+			rest := payload[100:]
+			headers := make(http.Header)
+			headers.Set("Content-Range", fmt.Sprintf("bytes 100-%d/%d", len(payload)-1, len(payload)))
+			return &http.Response{
+				StatusCode:    http.StatusPartialContent,
+				Header:        headers,
+				Body:          io.NopCloser(bytes.NewReader(rest)),
+				ContentLength: int64(len(rest)),
+			}, nil
+		}),
+	}
+
+	info := &CheckResult{
+		HasUpdate:     true,
+		LatestVersion: "1.0.2",
+		AssetName:     "Mine-Todo-v1.0.2-windows-amd64.exe",
+		AssetSize:     int64(len(payload)),
+		DownloadURL:   "https://github.com/liyq96/mine-todo/releases/download/v1.0.2/Mine-Todo-v1.0.2-windows-amd64.exe",
+		SHA256:        expectedHash,
+	}
+
+	filePath, err := client.Download(context.Background(), info, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("expected stall recovery to succeed, got error: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected 2 attempts after stall, got %d", attempts)
+	}
+	got, err := os.ReadFile(filePath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("recovered file content mismatch: err=%v len=%d", err, len(got))
 	}
 }

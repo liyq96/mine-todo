@@ -10,6 +10,7 @@ export type UpdateCopy = {
   upToDate: string;
   availableTitle: (version: string) => string;
   downloadButton: string;
+  retryDownloadButton: string;
   downloading: (percent: number) => string;
   cancelDownload: string;
   readyHint: string;
@@ -65,7 +66,7 @@ export function AboutUpdateSection({
             {status === 'idle' ? <span>{copy.idleHint}</span> : null}
             {status === 'checking' ? <span>{copy.checking}</span> : null}
             {status === 'up-to-date' ? <span className="update-panel__ok">{copy.upToDate}</span> : null}
-            {(status === 'available' || status === 'downloading' || status === 'ready' || status === 'installing') && result ? (
+            {(status === 'available' || status === 'downloading' || status === 'ready' || status === 'installing' || (status === 'error' && result?.hasUpdate)) && result ? (
               <div className="update-panel__found">
                 <strong>{copy.availableTitle(result.latestVersion)}</strong>
                 <span className="update-panel__meta">
@@ -119,10 +120,10 @@ export function AboutUpdateSection({
             ) : null}
 
             <div className="update-panel__actions">
-              {status === 'available' && hasDownloadableAsset ? (
+              {(status === 'available' || status === 'error') && hasDownloadableAsset ? (
                 <button type="button" className="update-primary-button" onClick={onDownload}>
                   <IconDownload size={14} stroke={2} aria-hidden="true" />
-                  <span>{copy.downloadButton}</span>
+                  <span>{status === 'error' ? copy.retryDownloadButton : copy.downloadButton}</span>
                 </button>
               ) : null}
 

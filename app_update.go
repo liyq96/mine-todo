@@ -59,6 +59,10 @@ func (a *App) DownloadUpdate() (string, error) {
 		cancel()
 	}()
 
+	if client == nil {
+		client = updater.NewClient(updateRepo, updateFeedURL)
+	}
+
 	destDir := filepath.Join(os.TempDir(), "mine-todo-update", info.LatestVersion)
 	filePath, err := client.Download(downloadCtx, info, destDir, func(progress updater.Progress) {
 		if ctx != nil {

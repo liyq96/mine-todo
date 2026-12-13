@@ -10,7 +10,7 @@ type TestState = {
   delayNote: boolean; failSaves: boolean; releaseNote: (() => void) | null;
   closeHandler: (() => void) | null; hideHandler: (() => void) | null; reminderHandler: ((event: unknown) => void) | null;
   updateProgressHandler: ((progress: { downloaded: number; total: number; percent: number }) => void) | null;
-  updateChecks: number; updateDownloads: number; updateInstalls: number;
+  updateChecks: number; updateDownloads: number; updateInstalls: number; failUpdateDownload: boolean;
   ready: boolean; closed: number; hiddenToTray: number;
   notificationPermission: NotificationPermission; notificationFails: boolean;
   notifications: string[]; reminderTick: (() => void) | null;
@@ -43,7 +43,7 @@ async function fixture(page: Page, mode = '') {
       todos: [{ ...base, id: 'todo-a', title: '待办 A', sortOrder: 1, reminderAt: ['reminder', 'permission'].includes(mode) ? '2000-01-01T00:00:00Z' : '' }, { ...base, id: 'todo-b', title: '待办 B', sortOrder: 2 }],
       notes: [{ ...noteBase, id: 'note-a', title: '笔记 A' }, { ...noteBase, id: 'note-b', title: '笔记 B' }],
       todoWrites: [], noteWrites: [], delayNote: mode === 'note-delay', failSaves: mode === 'save-fail', releaseNote: null,
-      closeHandler: null, hideHandler: null, reminderHandler: null, updateProgressHandler: null, updateChecks: 0, updateDownloads: 0, updateInstalls: 0, ready: false, closed: 0, hiddenToTray: 0,
+      closeHandler: null, hideHandler: null, reminderHandler: null, updateProgressHandler: null, updateChecks: 0, updateDownloads: 0, updateInstalls: 0, failUpdateDownload: false, ready: false, closed: 0, hiddenToTray: 0,
       notificationPermission: mode === 'permission' ? 'denied' : 'granted', notificationFails: false, notifications: [], reminderTick: null, snoozedReminders: [],
       delayStorage: mode === 'storage-delay', releaseStorage: null,
       markdownResult: 'ok', markdownImportCalls: 0, markdownExports: [], documentExports: [],
@@ -174,6 +174,10 @@ async function fixture(page: Page, mode = '') {
         },
         DownloadUpdate: async () => {
           state.updateDownloads += 1;
+          if (state.failUpdateDownload) {
+            state.failUpdateDownload = false;
+            throw new Error('download update stalled: no data received');
+          }
           state.updateProgressHandler?.({ downloaded: 19_000_000, total: 38_000_000, percent: 50 });
           state.updateProgressHandler?.({ downloaded: 38_000_000, total: 38_000_000, percent: 100 });
           return 'C:/Temp/Mine-Todo-v1.1.0-windows-amd64.exe';
@@ -1159,7 +1163,12 @@ test('manual update check in About tab downloads and flushes pending edits befor
   await expect(page.getByText('发现新版本 v1.1.0')).toBeVisible();
   await expect(page.locator('.update-notes')).toContainText('新增手动检查更新');
 
+  // First download fails -> shows error alert AND direct '重试下载' button without needing re-check.
+  await page.evaluate(() => { window.testState.failUpdateDownload = true; });
   await page.getByRole('button', { name: '下载更新', exact: true }).click();
+  await expect(page.locator('.update-panel__error')).toContainText('download update stalled');
+  await expect(page.getByText('发现新版本 v1.1.0')).toBeVisible();
+  await page.getByRole('button', { name: '重试下载', exact: true }).click();
   await expect(page.getByRole('button', { name: '重启并安装', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: '重启并安装', exact: true }).click();

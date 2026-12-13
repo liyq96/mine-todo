@@ -912,6 +912,8 @@
 }
 
 .update-panel__status {
+  display: grid;
+  gap: 4px;
   min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-soft);
@@ -925,6 +927,7 @@
 .update-panel__error {
   color: var(--danger);
   font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
 .update-panel__found {

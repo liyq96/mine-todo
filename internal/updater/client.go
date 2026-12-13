@@ -8,20 +8,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	defaultRequestTimeout  = 15 * time.Second
-	defaultDownloadTimeout = 10 * time.Minute
-	maxManifestBytes       = 1024 * 1024
-	maxDownloadBytes       = 256 * 1024 * 1024
+	defaultRequestTimeout = 20 * time.Second
+	defaultIdleTimeout    = 45 * time.Second
+	defaultMaxRetries     = 3
+	defaultRetryBackoff   = 1500 * time.Millisecond
+	maxManifestBytes      = 1024 * 1024
+	maxDownloadBytes      = 256 * 1024 * 1024
 )
 
 var (
@@ -38,13 +43,16 @@ var (
 )
 
 type Client struct {
-	Repo          string
-	FeedURL       string
-	PlatformKey   string
-	AllowedHosts  []string
-	AllowInsecure bool
-	HTTPClient    *http.Client
-	ExePath       string
+	Repo               string
+	FeedURL            string
+	PlatformKey        string
+	AllowedHosts       []string
+	AllowInsecure      bool
+	HTTPClient         *http.Client
+	ExePath            string
+	IdleTimeout        time.Duration
+	MaxDownloadRetries int
+	RetryBackoff       time.Duration
 }
 
 func NewClient(repo, feedURL string) *Client {
@@ -105,6 +113,9 @@ func (c *Client) ValidateURL(raw string) error {
 func (c *Client) httpClient(timeout time.Duration) *http.Client {
 	if c.HTTPClient != nil {
 		copied := *c.HTTPClient
+		if timeout == 0 {
+			copied.Timeout = 0
+		}
 		copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("too many redirects")
@@ -114,7 +125,13 @@ func (c *Client) httpClient(timeout time.Duration) *http.Client {
 		return &copied
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyFromEnvironment
+	transport.Proxy = resolveProxy
+	transport.DialContext = (&net.Dialer{
+		Timeout:   20 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
@@ -309,6 +326,27 @@ func (c *Client) fetchFromGitHubAPI(ctx context.Context) (*Manifest, error) {
 	return manifest, nil
 }
 
+func (c *Client) idleTimeout() time.Duration {
+	if c.IdleTimeout > 0 {
+		return c.IdleTimeout
+	}
+	return defaultIdleTimeout
+}
+
+func (c *Client) maxRetries() int {
+	if c.MaxDownloadRetries > 0 {
+		return c.MaxDownloadRetries
+	}
+	return defaultMaxRetries
+}
+
+func (c *Client) retryBackoff() time.Duration {
+	if c.RetryBackoff > 0 {
+		return c.RetryBackoff
+	}
+	return defaultRetryBackoff
+}
+
 func (c *Client) Download(ctx context.Context, info *CheckResult, destDir string, onProgress func(Progress)) (string, error) {
 	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
 		return "", errors.New("download url is unavailable")
@@ -320,98 +358,343 @@ func (c *Client) Download(ctx context.Context, info *CheckResult, destDir string
 		return "", fmt.Errorf("create update dir: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.DownloadURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("create download request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mine-ToDo-Updater")
-
-	resp, err := c.httpClient(defaultDownloadTimeout).Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download update: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download update status %d", resp.StatusCode)
-	}
-
-	total := resp.ContentLength
-	if total <= 0 && info.AssetSize > 0 {
-		total = info.AssetSize
-	}
-
 	fileName := sanitizeAssetName(info.AssetName, info.DownloadURL)
 	targetPath := filepath.Join(destDir, fileName)
-	tempFile, err := os.CreateTemp(destDir, ".download-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create temp update file: %w", err)
+	partPath := filepath.Join(destDir, "."+fileName+".part")
+
+	var downloaded int64
+	if stat, err := os.Stat(partPath); err == nil && !stat.IsDir() {
+		if info.AssetSize > 0 && stat.Size() > info.AssetSize {
+			_ = os.Remove(partPath)
+		} else {
+			downloaded = stat.Size()
+		}
 	}
-	tempPath := tempFile.Name()
-	keepTemp := false
+
+	partFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return "", fmt.Errorf("open temp update file: %w", err)
+	}
+	keepPart := true
 	defer func() {
-		_ = tempFile.Close()
-		if !keepTemp {
-			_ = os.Remove(tempPath)
+		_ = partFile.Close()
+		if !keepPart {
+			_ = os.Remove(partPath)
 		}
 	}()
 
-	hasher := sha256.New()
-	var downloaded int64
-	lastEmit := time.Time{}
-	buf := make([]byte, 32*1024)
+	total := info.AssetSize
+	expectedHash := strings.ToLower(strings.TrimSpace(info.SHA256))
 
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			downloaded += int64(n)
-			if downloaded > maxDownloadBytes {
-				return "", errors.New("update file exceeds size limit")
+	// If a complete partial file already exists from an earlier interrupted attempt,
+	// verify it directly; if corrupt, discard and download cleanly.
+	needDownload := true
+	if info.AssetSize > 0 && downloaded == info.AssetSize {
+		if hash, hashErr := hashFile(partFile); hashErr == nil && (expectedHash == "" || hash == expectedHash) {
+			needDownload = false
+		} else {
+			if err := resetPartFile(partFile); err != nil {
+				keepPart = false
+				return "", err
 			}
-			if _, err := tempFile.Write(buf[:n]); err != nil {
-				return "", fmt.Errorf("write update file: %w", err)
-			}
-			_, _ = hasher.Write(buf[:n])
-			now := time.Now()
-			if onProgress != nil && (lastEmit.IsZero() || now.Sub(lastEmit) >= 100*time.Millisecond) {
-				lastEmit = now
-				onProgress(makeProgress(downloaded, total))
-			}
+			downloaded = 0
 		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return "", fmt.Errorf("read update stream: %w", readErr)
+	}
+
+	if downloaded > 0 && onProgress != nil {
+		onProgress(makeProgress(downloaded, total))
+	}
+
+	if needDownload {
+		httpClient := c.httpClient(0)
+		idleTimeout := c.idleTimeout()
+		maxRetries := c.maxRetries()
+		backoff := c.retryBackoff()
+		buf := make([]byte, 32*1024)
+		lastEmit := time.Time{}
+
+		for attempt := 0; ; attempt++ {
+			attemptCtx, attemptCancel := context.WithCancel(ctx)
+			req, reqErr := http.NewRequestWithContext(attemptCtx, http.MethodGet, info.DownloadURL, nil)
+			if reqErr != nil {
+				attemptCancel()
+				keepPart = false
+				return "", fmt.Errorf("create download request: %w", reqErr)
+			}
+			req.Header.Set("User-Agent", "Mine-ToDo-Updater")
+			if downloaded > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", downloaded))
+			}
+
+			resp, doErr := httpClient.Do(req)
+			if doErr != nil {
+				attemptCancel()
+				if ctx.Err() != nil {
+					keepPart = false
+					return "", ctx.Err()
+				}
+				if attempt < maxRetries {
+					if err := sleepContext(ctx, backoff*time.Duration(attempt+1)); err != nil {
+						keepPart = false
+						return "", err
+					}
+					continue
+				}
+				if downloaded == 0 {
+					keepPart = false
+				}
+				return "", fmt.Errorf("download update: %w", doErr)
+			}
+
+			if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && downloaded > 0 {
+				_ = resp.Body.Close()
+				attemptCancel()
+				if err := resetPartFile(partFile); err != nil {
+					keepPart = false
+					return "", err
+				}
+				downloaded = 0
+				if attempt < maxRetries {
+					continue
+				}
+				keepPart = false
+				return "", fmt.Errorf("download update status %d", resp.StatusCode)
+			}
+
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+				status := resp.StatusCode
+				_ = resp.Body.Close()
+				attemptCancel()
+				if attempt < maxRetries {
+					if err := sleepContext(ctx, backoff*time.Duration(attempt+1)); err != nil {
+						keepPart = false
+						return "", err
+					}
+					continue
+				}
+				if downloaded == 0 {
+					keepPart = false
+				}
+				return "", fmt.Errorf("download update status %d", status)
+			}
+
+			switch resp.StatusCode {
+			case http.StatusPartialContent:
+				rangeStart, rangeTotal, ok := parseContentRange(resp.Header.Get("Content-Range"))
+				if !ok || rangeStart != downloaded {
+					_ = resp.Body.Close()
+					attemptCancel()
+					if err := resetPartFile(partFile); err != nil {
+						keepPart = false
+						return "", err
+					}
+					downloaded = 0
+					if attempt < maxRetries {
+						continue
+					}
+					keepPart = false
+					return "", errors.New("invalid partial content range")
+				}
+				if rangeTotal > 0 {
+					total = rangeTotal
+				} else if total <= 0 && resp.ContentLength > 0 {
+					total = downloaded + resp.ContentLength
+				}
+				if _, err := partFile.Seek(downloaded, io.SeekStart); err != nil {
+					_ = resp.Body.Close()
+					attemptCancel()
+					keepPart = false
+					return "", fmt.Errorf("seek temp update file: %w", err)
+				}
+			case http.StatusOK:
+				if downloaded > 0 {
+					if err := resetPartFile(partFile); err != nil {
+						_ = resp.Body.Close()
+						attemptCancel()
+						keepPart = false
+						return "", err
+					}
+					downloaded = 0
+				}
+				if resp.ContentLength > 0 {
+					total = resp.ContentLength
+				}
+			default:
+				status := resp.StatusCode
+				_ = resp.Body.Close()
+				attemptCancel()
+				keepPart = false
+				return "", fmt.Errorf("download update status %d", status)
+			}
+
+			var stalled atomic.Bool
+			idleTimer := time.AfterFunc(idleTimeout, func() {
+				stalled.Store(true)
+				attemptCancel()
+			})
+
+			var streamErr error
+			for {
+				n, readErr := resp.Body.Read(buf)
+				if n > 0 {
+					idleTimer.Reset(idleTimeout)
+					downloaded += int64(n)
+					if downloaded > maxDownloadBytes {
+						streamErr = errors.New("update file exceeds size limit")
+						keepPart = false
+						break
+					}
+					if _, err := partFile.Write(buf[:n]); err != nil {
+						streamErr = fmt.Errorf("write update file: %w", err)
+						keepPart = false
+						break
+					}
+					now := time.Now()
+					if onProgress != nil && (lastEmit.IsZero() || now.Sub(lastEmit) >= 100*time.Millisecond) {
+						lastEmit = now
+						onProgress(makeProgress(downloaded, total))
+					}
+				}
+				if readErr == io.EOF {
+					break
+				}
+				if readErr != nil {
+					streamErr = readErr
+					break
+				}
+			}
+
+			idleTimer.Stop()
+			_ = resp.Body.Close()
+			attemptCancel()
+
+			if streamErr == nil {
+				if total > 0 && downloaded < total {
+					streamErr = io.ErrUnexpectedEOF
+				} else {
+					break
+				}
+			}
+
+			if ctx.Err() != nil {
+				keepPart = false
+				return "", ctx.Err()
+			}
+			if !keepPart {
+				return "", streamErr
+			}
+			if attempt < maxRetries {
+				if err := sleepContext(ctx, backoff*time.Duration(attempt+1)); err != nil {
+					keepPart = false
+					return "", err
+				}
+				continue
+			}
+			if downloaded == 0 {
+				keepPart = false
+			}
+			if stalled.Load() {
+				return "", errors.New("download update stalled: no data received")
+			}
+			return "", fmt.Errorf("read update stream: %w", streamErr)
 		}
 	}
 
 	if info.AssetSize > 0 && downloaded != info.AssetSize {
+		keepPart = false
 		return "", fmt.Errorf("update file size mismatch: got %d, want %d", downloaded, info.AssetSize)
 	}
-	if expectedHash := strings.ToLower(strings.TrimSpace(info.SHA256)); expectedHash != "" {
-		actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if expectedHash != "" {
+		actualHash, err := hashFile(partFile)
+		if err != nil {
+			keepPart = false
+			return "", fmt.Errorf("verify update checksum: %w", err)
+		}
 		if actualHash != expectedHash {
+			keepPart = false
 			return "", errors.New("update checksum verification failed")
 		}
 	}
 
-	if err := tempFile.Sync(); err != nil {
+	if err := partFile.Sync(); err != nil {
+		keepPart = false
 		return "", fmt.Errorf("sync update file: %w", err)
 	}
-	if err := tempFile.Close(); err != nil {
+	if err := partFile.Close(); err != nil {
+		keepPart = false
 		return "", fmt.Errorf("close update file: %w", err)
 	}
 
 	_ = os.Remove(targetPath)
-	if err := os.Rename(tempPath, targetPath); err != nil {
+	if err := os.Rename(partPath, targetPath); err != nil {
+		keepPart = false
 		return "", fmt.Errorf("finalize update file: %w", err)
 	}
-	keepTemp = true
 	if onProgress != nil {
 		onProgress(Progress{Downloaded: downloaded, Total: max(downloaded, total), Percent: 100})
 	}
 	return targetPath, nil
+}
+
+func resetPartFile(file *os.File) error {
+	if err := file.Truncate(0); err != nil {
+		return fmt.Errorf("truncate temp update file: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seek temp update file: %w", err)
+	}
+	return nil
+}
+
+func hashFile(file *os.File) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func parseContentRange(header string) (start, total int64, ok bool) {
+	header = strings.TrimSpace(header)
+	if !strings.HasPrefix(strings.ToLower(header), "bytes ") {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(header[len("bytes "):])
+	rangePart, totalPart, hasSlash := strings.Cut(spec, "/")
+	if !hasSlash {
+		return 0, 0, false
+	}
+	startStr, _, hasDash := strings.Cut(rangePart, "-")
+	if !hasDash {
+		return 0, 0, false
+	}
+	s, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil || s < 0 {
+		return 0, 0, false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	if totalPart == "*" {
+		return s, 0, true
+	}
+	t, err := strconv.ParseInt(totalPart, 10, 64)
+	if err != nil || t <= 0 {
+		return 0, 0, false
+	}
+	return s, t, true
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func makeProgress(downloaded, total int64) Progress {
