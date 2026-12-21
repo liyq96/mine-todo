@@ -1,5 +1,5 @@
 import { IconFlag3, IconPencil, IconPlus, IconX } from '@tabler/icons-react';
-import { toDateInputValue } from '../../lib/date';
+import { fromLocalDateTimeInput, toDateInputValue, toLocalDateTimeInput } from '../../lib/date';
 import { TODO_PRIORITIES } from '../../lib/priorities';
 import { Modal } from '../_primitives/Modal';
 import type { TodoPriority } from '../../types';
@@ -8,6 +8,7 @@ export type DesktopTodoModalDraft = {
   title: string;
   summary: string;
   dueDate: string;
+  reminderAt: string;
   priority: TodoPriority;
   detailMarkdown: string;
 };
@@ -21,6 +22,8 @@ export type DesktopTodoModalCopy = {
   summaryLabel: string;
   summaryPlaceholder: string;
   dateLabel: string;
+  reminderLabel: string;
+  clearReminder: string;
   priorityLabel: string;
   priorities: Record<TodoPriority, string>;
   contentLabel: string;
@@ -111,6 +114,29 @@ export function DesktopTodoModal({
               value={toDateInputValue(draft.dueDate)}
               onChange={(event) => onChange({ ...draft, dueDate: event.target.value })}
             />
+          </label>
+
+          <label className="desktop-todo-modal__field">
+            <span>{copy.reminderLabel}</span>
+            <div className="desktop-todo-modal__reminder-row">
+              <input
+                type="datetime-local"
+                value={toLocalDateTimeInput(draft.reminderAt)}
+                onChange={(event) => onChange({ ...draft, reminderAt: fromLocalDateTimeInput(event.target.value) })}
+              />
+              {draft.reminderAt ? (
+                <button
+                  type="button"
+                  className="desktop-icon-button desktop-todo-modal__clear-reminder"
+                  aria-label={copy.clearReminder}
+                  title={copy.clearReminder}
+                  disabled={saving}
+                  onClick={() => onChange({ ...draft, reminderAt: '' })}
+                >
+                  <IconX size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
           </label>
 
           <div className="desktop-todo-modal__field">

@@ -1,5 +1,7 @@
 import type {
   BootstrapResponse,
+  CreateTodoWorkLogInput,
+  DeleteTodoWorkLogInput,
   ExportNoteDocumentInput,
   ExportNoteMarkdownInput,
   ImportNoteMarkdownInput,
@@ -13,6 +15,7 @@ import type {
   TodoUpdateInput,
   UpdateCheckResult,
   UpdateProgress,
+  UpdateTodoWorkLogInput,
 } from '../types';
 
 declare global {
@@ -63,6 +66,9 @@ declare global {
           DeleteTodoSubitems: (payload: { todoId: string; ids: string[] }) => Promise<Todo>;
           ToggleTodoSubitemCompleted: (payload: { todoId: string; id: string }) => Promise<Todo>;
           UpdateTodoSubitem: (payload: { todoId: string; id: string; content: string }) => Promise<Todo>;
+          CreateTodoWorkLog?: (payload: CreateTodoWorkLogInput) => Promise<Todo>;
+          UpdateTodoWorkLog?: (payload: UpdateTodoWorkLogInput) => Promise<Todo>;
+          DeleteTodoWorkLog?: (payload: DeleteTodoWorkLogInput) => Promise<Todo>;
           UpdateStorageDirectory: (path: string, copyData: boolean) => Promise<BootstrapResponse>;
           UpdateLanguage: (language: string) => Promise<BootstrapResponse>;
           UpdateMinimizeToTray?: (enabled: boolean) => Promise<BootstrapResponse>;
@@ -155,6 +161,21 @@ export const backend = {
   deleteSubitems: (payload: { todoId: string; ids: string[] }) => appBinding().DeleteTodoSubitems(payload),
   toggleSubitemCompleted: (payload: { todoId: string; id: string }) => appBinding().ToggleTodoSubitemCompleted(payload),
   updateSubitem: (payload: { todoId: string; id: string; content: string }) => appBinding().UpdateTodoSubitem(payload),
+  createTodoWorkLog: (payload: CreateTodoWorkLogInput) => {
+    const binding = appBinding();
+    if (binding.CreateTodoWorkLog) return binding.CreateTodoWorkLog(payload);
+    return Promise.reject(new Error('work log unavailable'));
+  },
+  updateTodoWorkLog: (payload: UpdateTodoWorkLogInput) => {
+    const binding = appBinding();
+    if (binding.UpdateTodoWorkLog) return binding.UpdateTodoWorkLog(payload);
+    return Promise.reject(new Error('work log unavailable'));
+  },
+  deleteTodoWorkLog: (payload: DeleteTodoWorkLogInput) => {
+    const binding = appBinding();
+    if (binding.DeleteTodoWorkLog) return binding.DeleteTodoWorkLog(payload);
+    return Promise.reject(new Error('work log unavailable'));
+  },
   updateStorageDirectory: (path: string, copyData: boolean) => appBinding().UpdateStorageDirectory(path, copyData),
   updateLanguage: (language: string) => appBinding().UpdateLanguage(language),
   updateMinimizeToTray: (enabled: boolean) => appBinding().UpdateMinimizeToTray?.(enabled) ?? appBinding().GetBootstrap(),

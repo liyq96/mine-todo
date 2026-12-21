@@ -9,6 +9,7 @@ type Todo struct {
 	Summary        string     `json:"summary"`
 	DetailMarkdown string     `json:"detailMarkdown"`
 	IsCompleted    bool       `json:"isCompleted"`
+	Progress       int        `json:"progress"`
 	DueDate        string     `json:"dueDate"`
 	Priority       string     `json:"priority"`
 	ReminderAt     string     `json:"reminderAt"`
@@ -20,6 +21,7 @@ type Todo struct {
 	IsTrashed      bool       `json:"isTrashed"`
 	TrashedAt      *time.Time `json:"trashedAt"`
 	Subitems       []Subitem  `json:"subitems"`
+	WorkLogs       []WorkLog  `json:"workLogs"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
@@ -55,8 +57,43 @@ type Subitem struct {
 	TodoID      string    `json:"todoId"`
 	Content     string    `json:"content"`
 	IsCompleted bool      `json:"isCompleted"`
+	Progress    int       `json:"progress"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type WorkLog struct {
+	ID             string    `json:"id"`
+	TodoID         string    `json:"todoId"`
+	SubitemID      string    `json:"subitemId"`
+	SubitemTitle   string    `json:"subitemTitle"`
+	Content        string    `json:"content"`
+	Remark         string    `json:"remark"`
+	ProgressBefore *int      `json:"progressBefore"`
+	ProgressAfter  *int      `json:"progressAfter"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type CreateTodoWorkLogInput struct {
+	TodoID         string `json:"todoId"`
+	SubitemID      string `json:"subitemId"`
+	Content        string `json:"content"`
+	Remark         string `json:"remark"`
+	UpdateProgress bool   `json:"updateProgress"`
+	Progress       int    `json:"progress"`
+}
+
+type UpdateTodoWorkLogInput struct {
+	TodoID  string `json:"todoId"`
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Remark  string `json:"remark"`
+}
+
+type DeleteTodoWorkLogInput struct {
+	TodoID string `json:"todoId"`
+	ID     string `json:"id"`
 }
 
 type CreateTodoInput struct {

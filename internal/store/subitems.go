@@ -92,11 +92,16 @@ func (m *Manager) ToggleTodoSubitemCompleted(input ToggleTodoSubitemInput) (*Tod
 		return nil, fmt.Errorf("begin toggle subitem tx: %w", err)
 	}
 
+	nextCompleted := !current
+	nextProgress := 0
+	if nextCompleted {
+		nextProgress = 100
+	}
 	result, err := tx.Exec(`
 		UPDATE todo_subitems
-		SET is_completed = ?, updated_at = ?
+		SET is_completed = ?, progress = ?, updated_at = ?
 		WHERE id = ? AND todo_id = ?
-	`, !current, now, input.ID, input.TodoID)
+	`, nextCompleted, nextProgress, now, input.ID, input.TodoID)
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, fmt.Errorf("toggle subitem: %w", err)
@@ -151,6 +156,15 @@ func (m *Manager) UpdateTodoSubitem(input UpdateTodoSubitemInput) (*Todo, error)
 		return nil, errors.New("todo subitem not found")
 	}
 
+	if _, err := tx.Exec(`
+		UPDATE todo_work_logs
+		SET subitem_title = ?
+		WHERE todo_id = ? AND subitem_id = ?
+	`, input.Content, input.TodoID, input.ID); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("sync work log subitem title: %w", err)
+	}
+
 	if err := touchTodo(tx, input.TodoID, now); err != nil {
 		_ = tx.Rollback()
 		return nil, err
@@ -174,7 +188,7 @@ func (m *Manager) loadSubitems(todo *Todo) error {
 
 func (m *Manager) listSubitems(todoID string) ([]Subitem, error) {
 	rows, err := m.db.Query(`
-		SELECT id, todo_id, content, is_completed, created_at, updated_at
+		SELECT id, todo_id, content, is_completed, progress, created_at, updated_at
 		FROM todo_subitems
 		WHERE todo_id = ?
 		ORDER BY created_at ASC
@@ -192,6 +206,7 @@ func (m *Manager) listSubitems(todoID string) ([]Subitem, error) {
 			&item.TodoID,
 			&item.Content,
 			&item.IsCompleted,
+			&item.Progress,
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); err != nil {

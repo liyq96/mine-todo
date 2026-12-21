@@ -46,6 +46,7 @@ func openDB(path string) (*sql.DB, error) {
 			summary TEXT NOT NULL DEFAULT '',
 			detail_markdown TEXT NOT NULL DEFAULT '',
 			is_completed INTEGER NOT NULL DEFAULT 0,
+			progress INTEGER NOT NULL DEFAULT 0,
 			due_date TEXT NULL,
 			priority TEXT NOT NULL DEFAULT 'q4',
 			reminder_at TEXT NULL,
@@ -82,12 +83,31 @@ func openDB(path string) (*sql.DB, error) {
 			todo_id TEXT NOT NULL,
 			content TEXT NOT NULL,
 			is_completed INTEGER NOT NULL DEFAULT 0,
+			progress INTEGER NOT NULL DEFAULT 0,
 			created_at TIMESTAMP NOT NULL,
 			updated_at TIMESTAMP NOT NULL
 		)
 	`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create todo_subitems table: %w", err)
+	}
+
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS todo_work_logs (
+			id TEXT PRIMARY KEY,
+			todo_id TEXT NOT NULL,
+			subitem_id TEXT NULL,
+			subitem_title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL,
+			remark TEXT NOT NULL DEFAULT '',
+			progress_before INTEGER NULL,
+			progress_after INTEGER NULL,
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL
+		)
+	`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("create todo_work_logs table: %w", err)
 	}
 
 	if _, err := db.Exec(`
@@ -132,6 +152,14 @@ func openDB(path string) (*sql.DB, error) {
 	`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create todo_subitems index: %w", err)
+	}
+
+	if _, err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_todo_work_logs_todo_created_at
+		ON todo_work_logs (todo_id, created_at DESC)
+	`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("create todo_work_logs index: %w", err)
 	}
 
 	if _, err := db.Exec(`
@@ -185,6 +213,7 @@ func ensureProductivitySchema(db *sql.DB) error {
 		{"todo_groups", "trashed_at TIMESTAMP NULL", "group trashed_at"},
 		{"todo_groups", "trash_batch_id TEXT NULL", "group trash_batch_id"},
 		{"todos", "priority TEXT NOT NULL DEFAULT 'q4'", "todo priority"},
+		{"todos", "progress INTEGER NOT NULL DEFAULT 0", "todo progress"},
 		{"todos", "reminder_at TEXT NULL", "todo reminder_at"},
 		{"todos", "sort_order INTEGER NOT NULL DEFAULT 0", "todo sort_order"},
 		{"todos", "tags_json TEXT NOT NULL DEFAULT '[]'", "todo tags_json"},
@@ -193,6 +222,7 @@ func ensureProductivitySchema(db *sql.DB) error {
 		{"todos", "is_trashed INTEGER NOT NULL DEFAULT 0", "todo is_trashed"},
 		{"todos", "trashed_at TIMESTAMP NULL", "todo trashed_at"},
 		{"todos", "trash_batch_id TEXT NULL", "todo trash_batch_id"},
+		{"todo_subitems", "progress INTEGER NOT NULL DEFAULT 0", "subitem progress"},
 		{"notes", "tags_json TEXT NOT NULL DEFAULT '[]'", "note tags_json"},
 		{"notes", "internal_links_json TEXT NOT NULL DEFAULT '[]'", "note internal_links_json"},
 		{"notes", "is_pinned INTEGER NOT NULL DEFAULT 0", "note is_pinned"},
@@ -226,6 +256,12 @@ func ensureProductivitySchema(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`UPDATE todo_groups SET is_trashed = 0, trashed_at = NULL WHERE id = ?`, defaultGroupID); err != nil {
 		return fmt.Errorf("restore default group: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE todos SET progress = 100 WHERE is_completed = 1 AND progress = 0`); err != nil {
+		return fmt.Errorf("backfill todo progress: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE todo_subitems SET progress = 100 WHERE is_completed = 1 AND progress = 0`); err != nil {
+		return fmt.Errorf("backfill subitem progress: %w", err)
 	}
 	return removeLegacyTodoRepeatColumn(db)
 }

@@ -163,6 +163,23 @@ export function useSubitemEditor({
     }
   }
 
+  async function renameSubitem(todoId: string, id: string, content: string): Promise<boolean> {
+    const trimmed = content.trim();
+    if (!todoId || !id || !trimmed) return false;
+    setSaving(true);
+    try {
+      const updated = await backend.updateSubitem({ todoId, id, content: trimmed });
+      syncUpdatedTodo(updated, true);
+      setError('');
+      return true;
+    } catch (error) {
+      setError(readError(error, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleToggleSubitemCompleted(subitem: TodoSubitem) {
     if (togglingSubitemsRef.current.has(subitem.id)) {
       return;
@@ -199,6 +216,7 @@ export function useSubitemEditor({
     cancelEditingSubitem,
     commitPendingSubitem,
     commitEditingSubitem,
+    renameSubitem,
     handleDeleteSubitem,
     handleToggleSubitemCompleted,
   };

@@ -29,7 +29,7 @@ import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay, toDateInputVa
 import { noteBacklinks, renderInternalNoteLinks } from './lib/productivity';
 import type { WorkspaceSearchResult } from './lib/productivity';
 import { backend } from './lib/wails';
-import type { ReminderEvent, Todo, TodoGroup } from './types';
+import type { ReminderEvent, Todo, TodoGroup, TodoSubitem, TodoWorkLog } from './types';
 
 function App() {
   const { saving, setSaving, waitForIdle } = useBusyState();
@@ -49,6 +49,15 @@ function App() {
     | { mode: 'edit'; todo: Todo; draft: DesktopTodoModalDraft }
     | null
   >(null);
+  const [desktopDetailState, setDesktopDetailState] = useState<{
+    todoId: string;
+    subitemId: string | null;
+  } | null>(null);
+  const [desktopWorkLogModalState, setDesktopWorkLogModalState] = useState<{
+    todoId: string;
+    subitemId: string;
+    editingLog: TodoWorkLog | null;
+  } | null>(null);
 
   const {
     config, setConfig, appVersion, appReleaseDate, desktopTransparencySupported, traySupported, saveStatus, flushCurrentTodo,
@@ -59,6 +68,7 @@ function App() {
     selectTodo, selectGroup, handleCreateGroup, handleRenameGroup, handleDeleteGroup,
     handleReorderGroups, handleReorderTodos, handleRescheduleTodo, handleSnoozeTodoReminder,
     handleCreateTodo, handleUpdateTodoFields, handleDeleteTodo, handleToggleCompleted,
+    handleCreateWorkLog, handleUpdateWorkLog, handleDeleteWorkLog,
   } = useTodoWorkspace({
     unknownErrorText: messages['zh-CN'].unknownError as string,
     suspended: isTransitioning,
@@ -198,7 +208,8 @@ function App() {
 
   const isAnyModalOpen = isGlobalSearchOpen || settings.isSettingsOpen || calendar.isCalendarOpen
     || calendar.isDueDatePickerOpen || isTrashOpen || isDeleteConfirmOpen || isDeleteNoteConfirmOpen
-    || groupPendingDelete !== null || transparency.isOpen || desktopTodoModalState?.mode === 'create';
+    || groupPendingDelete !== null || transparency.isOpen || desktopTodoModalState?.mode === 'create'
+    || desktopDetailState !== null || desktopWorkLogModalState !== null;
 
   useWorkspaceShortcuts({
     isDesktopMode: desktop.isDesktopMode,
@@ -286,6 +297,7 @@ function App() {
         title: initialTitle.trim(),
         summary: '',
         dueDate: toDateInputValue(desktop.selectedDateKey),
+        reminderAt: '',
         priority: 'q4',
         detailMarkdown: '',
       },
@@ -302,10 +314,23 @@ function App() {
         title: todo.title,
         summary: todo.summary,
         dueDate: toDateInputValue(todo.dueDate),
+        reminderAt: todo.reminderAt,
         priority: todo.priority,
         detailMarkdown: todo.detailMarkdown,
       },
     });
+  }
+
+  async function openDesktopDetailSheet(todo: Todo, subitemId: string | null = null) {
+    if (!(await handleSelectTodo(todo))) return;
+    setIsEditing(false);
+    setDesktopDetailState({ todoId: todo.id, subitemId });
+  }
+
+  async function openDesktopWorkLogSheet(todo: Todo, subitemId = '', editingLog: TodoWorkLog | null = null) {
+    if (!(await handleSelectTodo(todo))) return;
+    setIsEditing(false);
+    setDesktopWorkLogModalState({ todoId: todo.id, subitemId, editingLog });
   }
 
   async function handleDesktopModalSubmit() {
@@ -314,6 +339,10 @@ function App() {
     if (!trimmed) return;
     if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
+
+    if (desktopTodoModalState.draft.reminderAt && 'Notification' in window && Notification.permission === 'default') {
+      void Notification.requestPermission();
+    }
 
     if (desktopTodoModalState.mode === 'create') {
       const created = await handleCreateTodo(
@@ -325,6 +354,7 @@ function App() {
           summary: desktopTodoModalState.draft.summary,
           detailMarkdown: desktopTodoModalState.draft.detailMarkdown,
           priority: desktopTodoModalState.draft.priority,
+          reminderAt: desktopTodoModalState.draft.reminderAt,
           enterEditMode: false,
         },
       );
@@ -346,7 +376,11 @@ function App() {
     if (!(await flushAllEdits())) return;
     const deletedID = selectedId;
     const deleted = await handleDeleteTodo();
-    if (deleted && deletedID) setUndoTrash({ kind: 'todo', id: deletedID });
+    if (deleted && deletedID) {
+      setUndoTrash({ kind: 'todo', id: deletedID });
+      setDesktopDetailState((current) => (current?.todoId === deletedID ? null : current));
+      setDesktopWorkLogModalState((current) => (current?.todoId === deletedID ? null : current));
+    }
     if (deleted) clearSubitemEditingState();
   }
 
@@ -428,7 +462,7 @@ function App() {
     if (desktop.isDesktopMode) {
       const due = parseDateKey(todo.dueDate);
       if (due) desktop.selectDate(due);
-      await handleSelectTodo(todo);
+      await openDesktopDetailSheet(todo, null);
       return;
     }
     if (!(await handleWorkspaceModeChange('todos'))) return;
@@ -460,12 +494,16 @@ function App() {
           <DesktopWorkspace
             copy={{
               ...copy.desktop,
+              monthView: copy.monthView,
+              weekView: copy.weekView,
               today: copy.today, empty: copy.noScheduledTodos, loading: copy.loading,
               edit: copy.edit, delete: copy.delete, add: copy.newTodoTitle,
               addSubitem: copy.addSubitem, subitemPlaceholder: copy.subitemPlaceholder, removeSubitem: copy.removeSubitem,
+              addWorkLog: copy.workLog.addButton,
               titleLabel: copy.titlePlaceholder, summaryLabel: copy.summaryPlaceholder,
               dateLabel: copy.dueDateLabel, contentLabel: copy.todoContentPlaceholder,
               priorityLabel: copy.productivity.priorityLabel, priorities: copy.productivity.priorities,
+              todoProgressLabel: copy.todoProgressLabel,
               saveStatus: copy.saveStatus, retrySave: copy.retrySave, cancel: copy.cancel,
             }}
             isAlwaysOnTop={desktop.isAlwaysOnTop}
@@ -473,6 +511,7 @@ function App() {
             loading={loading}
             saving={saving}
             error={errorMessage}
+            calendarView={desktop.calendarView}
             monthLabel={desktop.monthLabel}
             selectedDateTitle={desktop.selectedDateTitle}
             weekdayLabels={desktop.weekdayLabels}
@@ -488,26 +527,32 @@ function App() {
             editingSubitemContent={subitemEditor.editingSubitemContent}
             onExit={() => {
               setDesktopTodoModalState(null);
+              setDesktopDetailState(null);
+              setDesktopWorkLogModalState(null);
               void desktop.changeMode(false);
             }}
             onOpenSettings={transparency.open}
             onToggleAlwaysOnTop={() => void desktop.toggleAlwaysOnTop()}
+            onCalendarViewChange={desktop.setCalendarView}
             onShiftMonth={desktop.shiftMonth}
             onSelectDate={(date) => void (async () => {
               if (!(await flushAllEdits())) return;
               clearSubitemEditingState();
               setDesktopTodoModalState(null);
+              setDesktopDetailState(null);
+              setDesktopWorkLogModalState(null);
               setIsEditing(false);
               desktop.selectDate(date);
             })()}
             onQuickTitleChange={setQuickTitle}
             onQuickCreateTodo={() => void handleDesktopQuickCreateTodo()}
             onOpenCreateModal={() => void openDesktopCreateModal(quickTitle)}
-            onEditTodo={(todo) => void openDesktopEditModal(todo)}
+            onOpenTodoDetail={(todo) => void openDesktopDetailSheet(todo, null)}
+            onOpenSubitemDetail={(todo, subitem) => void openDesktopDetailSheet(todo, subitem.id)}
+            onOpenAddWorkLog={(todo, subitemId = '') => void openDesktopWorkLogSheet(todo, subitemId, null)}
             onDeleteTodo={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) setIsDeleteConfirmOpen(true); })}
             onToggleTodo={(todo) => void handleToggleCompleted(todo)}
             onAddSubitem={(todo) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.handleAddSubitemInput(); })}
-            onEditSubitem={(todo, subitem) => void handleSelectTodo(todo).then((saved) => { if (saved) subitemEditor.startEditingSubitem(subitem); })}
             onDeleteSubitem={(todo, subitem) => void flushSubitems().then((saved) => { if (saved) void subitemEditor.handleDeleteSubitem(subitem.id, todo.id); })}
             onToggleSubitem={(subitem) => void subitemEditor.handleToggleSubitemCompleted(subitem)}
             onEditingSubitemChange={subitemEditor.setEditingSubitemContent}
@@ -563,6 +608,8 @@ function App() {
                 archivedNotes: copy.productivity.archivedNotes,
                 priorityLabel: copy.productivity.priorityLabel,
                 priorities: copy.productivity.priorities,
+                todoProgressLabel: copy.todoProgressLabel,
+                groupProgressLabel: copy.groupProgressLabel,
                 pin: copy.productivity.pin,
                 favorite: copy.productivity.favorite,
                 trash: copy.productivity.trash,
@@ -604,6 +651,7 @@ function App() {
               <TodoDetailPane
                 error={errorMessage}
                 selectedTodo={selectedTodo}
+                locale={locale}
                 copy={{
                   blankTitle: copy.blankTitle,
                   blankDescription: copy.blankDescription,
@@ -645,6 +693,7 @@ function App() {
                   archive: copy.productivity.archive,
                   saveStatus: copy.saveStatus,
                   retrySave: copy.retrySave,
+                  workLog: copy.workLog,
                 }}
                 createdAtText={createdAtText}
                 saveStatus={saveStatus}
@@ -675,6 +724,9 @@ function App() {
                 onCommitPendingSubitem={(id) => void subitemEditor.commitPendingSubitem(id)}
                 onRemovePendingSubitem={subitemEditor.removePendingSubitem}
                 onToggleSubitemCompleted={(subitem) => void subitemEditor.handleToggleSubitemCompleted(subitem)}
+                onCreateWorkLog={handleCreateWorkLog}
+                onUpdateWorkLog={handleUpdateWorkLog}
+                onDeleteWorkLog={(todoId, logId) => handleDeleteWorkLog({ todoId, id: logId })}
                 formattedDraftDueDate={draft.dueDate ? formatDueDate(draft.dueDate, locale) : copy.dueDateNone}
                 formattedSelectedDueDate={selectedTodo?.dueDate ? formatDueDate(selectedTodo.dueDate, locale) : copy.dueDateNone}
               />
@@ -772,6 +824,7 @@ function App() {
             title: '',
             summary: '',
             dueDate: toDateInputValue(desktop.selectedDateKey),
+            reminderAt: '',
             priority: 'q4',
             detailMarkdown: '',
           },
@@ -780,6 +833,34 @@ function App() {
           },
           onSubmit: () => void handleDesktopModalSubmit(),
           onClose: () => setDesktopTodoModalState(null),
+        }}
+        desktopDetailSheet={{
+          isOpen: desktop.isDesktopMode && desktopDetailState !== null,
+          todo: desktopDetailState ? todos.find((item) => item.id === desktopDetailState.todoId) ?? null : null,
+          subitemId: desktopDetailState?.subitemId ?? null,
+          onClose: () => setDesktopDetailState(null),
+          onSelectSubitem: (subitemId) => {
+            setDesktopDetailState((current) => (current ? { ...current, subitemId } : null));
+          },
+          onEditTodo: (todo) => void openDesktopEditModal(todo),
+          onToggleTodo: (todo) => void handleToggleCompleted(todo),
+          onToggleSubitem: (subitem: TodoSubitem) => void subitemEditor.handleToggleSubitemCompleted(subitem),
+          onRenameSubitem: (todo, subitem, nextContent) => subitemEditor.renameSubitem(todo.id, subitem.id, nextContent),
+          onAddSubitem: (todo) => void handleSelectTodo(todo).then((saved) => {
+            if (saved) subitemEditor.handleAddSubitemInput();
+          }),
+          onAddWorkLog: (todo, subitemId) => void openDesktopWorkLogSheet(todo, subitemId, null),
+          onEditWorkLog: (todo, log) => void openDesktopWorkLogSheet(todo, log.subitemId, log),
+          onDeleteWorkLog: (todoId, logId) => handleDeleteWorkLog({ todoId, id: logId }),
+        }}
+        desktopWorkLogModal={{
+          isOpen: desktop.isDesktopMode && desktopWorkLogModalState !== null,
+          todo: desktopWorkLogModalState ? todos.find((item) => item.id === desktopWorkLogModalState.todoId) ?? null : null,
+          subitemId: desktopWorkLogModalState?.subitemId ?? '',
+          editingLog: desktopWorkLogModalState?.editingLog ?? null,
+          onClose: () => setDesktopWorkLogModalState(null),
+          onCreate: handleCreateWorkLog,
+          onUpdate: handleUpdateWorkLog,
         }}
         todos={todos}
         notes={notes}

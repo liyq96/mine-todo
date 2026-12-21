@@ -29,7 +29,7 @@ func (a *App) startReminderLoop() {
 
 	go func() {
 		a.checkDueReminders(time.Now(), true)
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
 			select {

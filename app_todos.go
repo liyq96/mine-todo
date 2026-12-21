@@ -274,3 +274,46 @@ func (a *App) UpdateTodoSubitem(input store.UpdateTodoSubitemInput) (*store.Todo
 	}
 	return a.storeManager.UpdateTodoSubitem(input)
 }
+
+func (a *App) CreateTodoWorkLog(input store.CreateTodoWorkLogInput) (*store.Todo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	input.TodoID = strings.TrimSpace(input.TodoID)
+	input.SubitemID = strings.TrimSpace(input.SubitemID)
+	input.Content = strings.TrimSpace(input.Content)
+	input.Remark = strings.TrimSpace(input.Remark)
+	if input.TodoID == "" {
+		return nil, errors.New("todo id is required")
+	}
+	return a.storeManager.CreateTodoWorkLog(input)
+}
+
+func (a *App) UpdateTodoWorkLog(input store.UpdateTodoWorkLogInput) (*store.Todo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	input.TodoID = strings.TrimSpace(input.TodoID)
+	input.ID = strings.TrimSpace(input.ID)
+	input.Content = strings.TrimSpace(input.Content)
+	input.Remark = strings.TrimSpace(input.Remark)
+	if input.TodoID == "" {
+		return nil, errors.New("todo id is required")
+	}
+	if input.ID == "" {
+		return nil, errors.New("work log id is required")
+	}
+	return a.storeManager.UpdateTodoWorkLog(input)
+}
+
+func (a *App) DeleteTodoWorkLog(input store.DeleteTodoWorkLogInput) (*store.Todo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	input.TodoID = strings.TrimSpace(input.TodoID)
+	input.ID = strings.TrimSpace(input.ID)
+	if input.TodoID == "" {
+		return nil, errors.New("todo id is required")
+	}
+	if input.ID == "" {
+		return nil, errors.New("work log id is required")
+	}
+	return a.storeManager.DeleteTodoWorkLog(input)
+}

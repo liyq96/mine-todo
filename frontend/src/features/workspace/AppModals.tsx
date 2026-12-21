@@ -3,10 +3,24 @@ import { APP_INFO, messages } from '../../appMessages';
 import type { UpdateStatus } from '../../hooks/useAppUpdater';
 import type { WorkspaceSearchResult } from '../../lib/productivity';
 import { parseDateKey, startOfDay, startOfMonth } from '../../lib/date';
-import type { AppConfig, Note, ReminderEvent, Todo, TodoGroup, TrashData, UpdateCheckResult, UpdateProgress } from '../../types';
+import type {
+  AppConfig,
+  CreateTodoWorkLogInput,
+  Note,
+  ReminderEvent,
+  Todo,
+  TodoGroup,
+  TodoSubitem,
+  TodoWorkLog,
+  TrashData,
+  UpdateCheckResult,
+  UpdateProgress,
+  UpdateTodoWorkLogInput,
+} from '../../types';
 import { CalendarModal } from '../calendar/CalendarModal';
 import { DueDatePickerModal } from '../calendar/DueDatePickerModal';
 import { DesktopSettingsModal } from '../desktop/DesktopSettingsModal';
+import { DesktopTodoDetailSheet } from '../desktop/DesktopTodoDetailSheet';
 import { DesktopTodoModal } from '../desktop/DesktopTodoModal';
 import type { DesktopTodoModalDraft } from '../desktop/DesktopTodoModal';
 import { ReminderBanner } from '../reminders/ReminderBanner';
@@ -14,6 +28,7 @@ import { GlobalSearchDialog } from '../search/GlobalSearchDialog';
 import { SettingsModal } from '../settings/SettingsModal';
 import { DeleteGroupConfirm } from '../todos/DeleteGroupConfirm';
 import { DeleteTodoConfirm } from '../todos/DeleteTodoConfirm';
+import { TodoWorkLogModal } from '../todos/TodoWorkLogModal';
 import { TrashModal } from '../trash/TrashModal';
 
 export type TrashKind = 'group' | 'todo' | 'note';
@@ -50,6 +65,30 @@ type AppModalsProps = {
     onChange: (next: DesktopTodoModalDraft) => void;
     onSubmit: () => void;
     onClose: () => void;
+  };
+  desktopDetailSheet: {
+    isOpen: boolean;
+    todo: Todo | null;
+    subitemId: string | null;
+    onClose: () => void;
+    onSelectSubitem: (subitemId: string | null) => void;
+    onEditTodo: (todo: Todo) => void;
+    onToggleTodo: (todo: Todo) => void;
+    onToggleSubitem: (subitem: TodoSubitem) => void;
+    onRenameSubitem: (todo: Todo, subitem: TodoSubitem, nextContent: string) => Promise<boolean>;
+    onAddSubitem: (todo: Todo) => void;
+    onAddWorkLog: (todo: Todo, subitemId: string) => void;
+    onEditWorkLog: (todo: Todo, log: TodoWorkLog) => void;
+    onDeleteWorkLog: (todoId: string, logId: string) => Promise<boolean>;
+  };
+  desktopWorkLogModal: {
+    isOpen: boolean;
+    todo: Todo | null;
+    subitemId: string;
+    editingLog: TodoWorkLog | null;
+    onClose: () => void;
+    onCreate: (input: CreateTodoWorkLogInput) => Promise<boolean>;
+    onUpdate: (input: UpdateTodoWorkLogInput) => Promise<boolean>;
   };
   todos: Todo[];
   notes: Note[];
@@ -146,6 +185,8 @@ export function AppModals({
   desktopTransparencySupported,
   isDesktopMode,
   desktopTodoModal,
+  desktopDetailSheet,
+  desktopWorkLogModal,
   todos,
   notes,
   trash,
@@ -202,6 +243,53 @@ export function AppModals({
         onRetry={() => void transparency.flush()}
       />
 
+      <DesktopTodoDetailSheet
+        isOpen={isDesktopMode && desktopDetailSheet.isOpen}
+        todo={desktopDetailSheet.todo}
+        subitemId={desktopDetailSheet.subitemId}
+        saving={saving}
+        locale={locale}
+        copy={{
+          close: copy.close,
+          edit: copy.edit,
+          cancel: copy.cancel,
+          save: copy.saveDirectory,
+          complete: copy.desktop.complete,
+          uncomplete: copy.desktop.uncomplete,
+          addSubitem: copy.addSubitem,
+          subitemPlaceholder: copy.subitemPlaceholder,
+          emptySubitems: copy.emptySubitems,
+          dueDateNone: copy.dueDateNone,
+          priorityLabel: copy.productivity.priorityLabel,
+          priorities: copy.productivity.priorities,
+          detailTabLogs: copy.desktop.detailTabLogs,
+          detailTabInfo: copy.desktop.detailTabInfo,
+          detailDescriptionTitle: copy.desktop.detailDescriptionTitle,
+          detailEmptyDescription: copy.desktop.detailEmptyDescription,
+          detailSubitemsHint: copy.desktop.detailSubitemsHint,
+          subitemParentPrefix: copy.desktop.subitemParentPrefix,
+          subitemProgressLabel: copy.desktop.subitemProgressLabel,
+          mainProgressLabel: copy.desktop.mainProgressLabel,
+          compositeProgressLabel: copy.desktop.compositeProgressLabel,
+          subitemLogCount: copy.desktop.subitemLogCount,
+          subitemOnlyLogsTitle: copy.desktop.subitemOnlyLogsTitle,
+          addSubitemWorkLogButton: copy.desktop.addSubitemWorkLogButton,
+          subitemQuickAdd: copy.desktop.subitemQuickAdd,
+          editSubitemTitle: copy.desktop.editSubitemTitle,
+          workLog: copy.workLog,
+        }}
+        onClose={desktopDetailSheet.onClose}
+        onSelectSubitem={desktopDetailSheet.onSelectSubitem}
+        onEditTodo={desktopDetailSheet.onEditTodo}
+        onToggleTodo={desktopDetailSheet.onToggleTodo}
+        onToggleSubitem={desktopDetailSheet.onToggleSubitem}
+        onRenameSubitem={desktopDetailSheet.onRenameSubitem}
+        onAddSubitem={desktopDetailSheet.onAddSubitem}
+        onAddWorkLog={desktopDetailSheet.onAddWorkLog}
+        onEditWorkLog={desktopDetailSheet.onEditWorkLog}
+        onDeleteWorkLog={desktopDetailSheet.onDeleteWorkLog}
+      />
+
       <DesktopTodoModal
         isOpen={desktopTodoModal.isOpen}
         mode={desktopTodoModal.mode}
@@ -217,6 +305,8 @@ export function AppModals({
           summaryLabel: copy.desktop.summaryLabel,
           summaryPlaceholder: copy.summaryPlaceholder,
           dateLabel: copy.dueDateLabel,
+          reminderLabel: copy.productivity.reminderLabel,
+          clearReminder: copy.clearDate,
           priorityLabel: copy.productivity.priorityLabel,
           priorities: copy.productivity.priorities,
           contentLabel: copy.desktop.contentLabel,
@@ -228,6 +318,21 @@ export function AppModals({
         onSubmit={desktopTodoModal.onSubmit}
         onClose={desktopTodoModal.onClose}
       />
+
+      {desktopWorkLogModal.todo ? (
+        <TodoWorkLogModal
+          isOpen={isDesktopMode && desktopWorkLogModal.isOpen}
+          todo={desktopWorkLogModal.todo}
+          initialSubitemId={desktopWorkLogModal.subitemId}
+          editingLog={desktopWorkLogModal.editingLog}
+          saving={saving}
+          variant="sheet"
+          copy={copy.workLog.modal}
+          onClose={desktopWorkLogModal.onClose}
+          onCreate={desktopWorkLogModal.onCreate}
+          onUpdate={desktopWorkLogModal.onUpdate}
+        />
+      ) : null}
 
       <GlobalSearchDialog
         isOpen={isGlobalSearchOpen}

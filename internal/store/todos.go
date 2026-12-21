@@ -14,7 +14,7 @@ func (m *Manager) ListTodos() ([]Todo, error) {
 
 func (m *Manager) listTodos(trashed bool) ([]Todo, error) {
 	rows, err := m.db.Query(`
-		SELECT id, group_id, title, summary, detail_markdown, is_completed, due_date,
+		SELECT id, group_id, title, summary, detail_markdown, is_completed, progress, due_date,
 			priority, reminder_at, sort_order, tags_json, is_favorite, is_archived,
 			is_trashed, trashed_at, created_at, updated_at
 		FROM todos
@@ -38,6 +38,7 @@ func (m *Manager) listTodos(trashed bool) ([]Todo, error) {
 			&todo.Summary,
 			&todo.DetailMarkdown,
 			&todo.IsCompleted,
+			&todo.Progress,
 			&dueDate,
 			&todo.Priority,
 			&reminderAt,
@@ -245,7 +246,9 @@ func (m *Manager) DeleteTodo(id string) error {
 func (m *Manager) ToggleTodoCompleted(id string) (*Todo, error) {
 	result, err := m.db.Exec(`
 		UPDATE todos
-		SET is_completed = NOT is_completed, updated_at = ?
+		SET is_completed = NOT is_completed,
+			progress = CASE WHEN is_completed = 0 THEN 100 ELSE 0 END,
+			updated_at = ?
 		WHERE id = ? AND is_trashed = 0
 	`, time.Now(), id)
 	if err != nil {
@@ -267,7 +270,7 @@ func (m *Manager) findByID(id string) (*Todo, error) {
 	var dueDate, reminderAt, tagsJSON sql.NullString
 	var trashedAt sql.NullTime
 	err := m.db.QueryRow(`
-		SELECT id, group_id, title, summary, detail_markdown, is_completed, due_date,
+		SELECT id, group_id, title, summary, detail_markdown, is_completed, progress, due_date,
 			priority, reminder_at, sort_order, tags_json, is_favorite, is_archived,
 			is_trashed, trashed_at, created_at, updated_at
 		FROM todos
@@ -279,6 +282,7 @@ func (m *Manager) findByID(id string) (*Todo, error) {
 		&todo.Summary,
 		&todo.DetailMarkdown,
 		&todo.IsCompleted,
+		&todo.Progress,
 		&dueDate,
 		&todo.Priority,
 		&reminderAt,
@@ -305,6 +309,9 @@ func (m *Manager) findByID(id string) (*Todo, error) {
 		todo.TrashedAt = &value
 	}
 	if err := m.loadSubitems(&todo); err != nil {
+		return nil, err
+	}
+	if err := m.loadWorkLogs(&todo); err != nil {
 		return nil, err
 	}
 	if err := m.loadTodoNoteIDs(&todo); err != nil {

@@ -22,6 +22,7 @@ func purgeExpiredTrash(db *sql.DB, cutoff time.Time) error {
 		name  string
 	}{
 		{`DELETE FROM todo_subitems WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1 AND trashed_at < ?)`, "expired todo subitems"},
+		{`DELETE FROM todo_work_logs WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1 AND trashed_at < ?)`, "expired todo work logs"},
 		{`DELETE FROM todo_note_links WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1 AND trashed_at < ?)`, "expired todo links"},
 		{`DELETE FROM todos WHERE is_trashed = 1 AND trashed_at < ?`, "expired todos"},
 		{`DELETE FROM todo_note_links WHERE note_id IN (SELECT id FROM notes WHERE is_trashed = 1 AND trashed_at < ?)`, "expired note links"},
@@ -132,6 +133,7 @@ func (m *Manager) PurgeTrash() error {
 		label string
 	}{
 		{`DELETE FROM todo_subitems WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1)`, "todo subitems"},
+		{`DELETE FROM todo_work_logs WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1)`, "todo work logs"},
 		{`DELETE FROM todo_note_links WHERE todo_id IN (SELECT id FROM todos WHERE is_trashed = 1) OR note_id IN (SELECT id FROM notes WHERE is_trashed = 1)`, "note links"},
 		{`DELETE FROM todos WHERE is_trashed = 1`, "todos"},
 		{`DELETE FROM notes WHERE is_trashed = 1`, "notes"},
@@ -228,6 +230,9 @@ func (m *Manager) PurgeGroup(id string) error {
 func purgeTodoTx(tx *sql.Tx, id string) error {
 	if _, err := tx.Exec(`DELETE FROM todo_subitems WHERE todo_id = ?`, id); err != nil {
 		return fmt.Errorf("purge todo subitems: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM todo_work_logs WHERE todo_id = ?`, id); err != nil {
+		return fmt.Errorf("purge todo work logs: %w", err)
 	}
 	if _, err := tx.Exec(`DELETE FROM todo_note_links WHERE todo_id = ?`, id); err != nil {
 		return fmt.Errorf("purge todo links: %w", err)

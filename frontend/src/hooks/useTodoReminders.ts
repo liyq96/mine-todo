@@ -99,7 +99,7 @@ export function useTodoReminders(databasePath: string, todos: Todo[], title: (va
       }
     }
     notifyDueReminders();
-    const timer = window.setInterval(notifyDueReminders, 30_000);
+    const timer = window.setInterval(notifyDueReminders, 60_000);
     return () => window.clearInterval(timer);
   }, [databasePath, todos, title, pushReminder]);
 

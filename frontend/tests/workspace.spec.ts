@@ -232,18 +232,70 @@ async function fixture(page: Page, mode = '') {
         },
         DeleteTodo: async (id: string) => { state.todos.find(t => t.id === id)!.isTrashed = true; },
         DeleteNote: async (id: string) => { state.notes.find(n => n.id === id)!.isTrashed = true; },
-        ToggleTodoCompleted: async (id: string) => { const todo = state.todos.find(t => t.id === id)!; todo.isCompleted = !todo.isCompleted; return structuredClone(todo); },
-        CreateTodoSubitem: async (input: { todoId: string; content: string }) => { const todo = state.todos.find(t => t.id === input.todoId)!; todo.subitems.push({ ...input, id: `sub-${todo.subitems.length}`, isCompleted: false, createdAt: stamp, updatedAt: stamp }); return structuredClone(todo); },
+        ToggleTodoCompleted: async (id: string) => { const todo = state.todos.find(t => t.id === id)!; todo.isCompleted = !todo.isCompleted; todo.progress = todo.isCompleted ? 100 : 0; return structuredClone(todo); },
+        CreateTodoSubitem: async (input: { todoId: string; content: string }) => { const todo = state.todos.find(t => t.id === input.todoId)!; todo.subitems.push({ ...input, id: `sub-${todo.subitems.length}`, isCompleted: false, progress: 0, createdAt: stamp, updatedAt: stamp }); return structuredClone(todo); },
         UpdateTodoSubitem: async (input: { todoId: string; id: string; content: string }) => {
           if (state.failSaves) throw new Error('save failed');
           const todo = state.todos.find(t => t.id === input.todoId)!;
           todo.subitems.find(s => s.id === input.id)!.content = input.content;
+          for (const log of todo.workLogs ?? []) {
+            if (log.subitemId === input.id) log.subitemTitle = input.content;
+          }
           return structuredClone(todo);
         },
         ToggleTodoSubitemCompleted: async (input: { todoId: string; id: string }) => {
           const todo = state.todos.find(t => t.id === input.todoId)!;
           const subitem = todo.subitems.find(s => s.id === input.id)!;
           subitem.isCompleted = !subitem.isCompleted;
+          subitem.progress = subitem.isCompleted ? 100 : 0;
+          return structuredClone(todo);
+        },
+        CreateTodoWorkLog: async (input: { todoId: string; subitemId: string; content: string; remark: string; updateProgress: boolean; progress: number }) => {
+          const todo = state.todos.find(t => t.id === input.todoId)!;
+          todo.workLogs = todo.workLogs ?? [];
+          let subitemTitle = '';
+          let progressBefore: number | null = null;
+          let progressAfter: number | null = null;
+          if (input.subitemId) {
+            const sub = todo.subitems.find(s => s.id === input.subitemId)!;
+            subitemTitle = sub.content;
+            if (input.updateProgress) {
+              progressBefore = sub.isCompleted ? 100 : (sub.progress ?? 0);
+              progressAfter = Math.max(0, Math.min(100, Math.round(input.progress)));
+              sub.progress = progressAfter;
+              sub.isCompleted = progressAfter >= 100;
+            }
+          } else if (input.updateProgress && todo.subitems.length === 0) {
+            progressBefore = todo.isCompleted ? 100 : (todo.progress ?? 0);
+            progressAfter = Math.max(0, Math.min(100, Math.round(input.progress)));
+            todo.progress = progressAfter;
+            todo.isCompleted = progressAfter >= 100;
+          }
+          const createdAt = new Date(Date.now() + todo.workLogs.length * 1000).toISOString();
+          todo.workLogs.unshift({
+            id: `log-${todo.workLogs.length + 1}`,
+            todoId: todo.id,
+            subitemId: input.subitemId || '',
+            subitemTitle,
+            content: input.content,
+            remark: input.remark,
+            progressBefore,
+            progressAfter,
+            createdAt,
+            updatedAt: createdAt,
+          });
+          return structuredClone(todo);
+        },
+        UpdateTodoWorkLog: async (input: { todoId: string; id: string; content: string; remark: string }) => {
+          const todo = state.todos.find(t => t.id === input.todoId)!;
+          const log = (todo.workLogs ?? []).find(item => item.id === input.id)!;
+          log.content = input.content;
+          log.remark = input.remark;
+          return structuredClone(todo);
+        },
+        DeleteTodoWorkLog: async (input: { todoId: string; id: string }) => {
+          const todo = state.todos.find(t => t.id === input.todoId)!;
+          todo.workLogs = (todo.workLogs ?? []).filter(item => item.id !== input.id);
           return structuredClone(todo);
         },
         DeleteTodoSubitems: async (input: { todoId: string; ids: string[] }) => {
@@ -288,11 +340,17 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   await first.getByRole('checkbox', { name: '标记完成: 子项一', exact: true }).check();
   await expect(first.getByRole('checkbox', { name: '标记未完成: 子项一', exact: true })).toBeChecked();
   await first.getByRole('button', { name: '子项二', exact: true }).click();
-  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('编辑后的子项');
-  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).press('Enter');
+  const detailSheet = page.locator('.desktop-detail-sheet');
+  await expect(detailSheet).toBeVisible();
+  await detailSheet.getByRole('button', { name: '编辑', exact: true }).click();
+  await detailSheet.getByRole('textbox', { name: '输入子待办内容后按回车' }).fill('编辑后的子项');
+  await detailSheet.getByRole('button', { name: '保存', exact: true }).click();
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
   await expect(first.getByRole('button', { name: '编辑后的子项', exact: true })).toBeVisible();
-  await first.getByRole('button', { name: '添加子项', exact: true }).click();
-  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('新增的子项');
+  await first.getByRole('button', { name: '添加', exact: true }).click();
+  await page.getByRole('menuitem', { name: /添加子待办/ }).click();
+  await first.getByRole('textbox', { name: '输入子待办内容后按回车' }).fill('新增的子项');
   // Mode changes flush a subitem that has not been submitted with Enter.
   await page.getByRole('button', { name: '置顶窗口', exact: true }).click();
   await expect(page.getByRole('button', { name: '取消窗口置顶', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -303,7 +361,7 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   await page.setViewportSize({ width: 1080, height: 780 });
   await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
   await page.setViewportSize({ width: 360, height: 560 });
-  await first.getByRole('button', { name: '子项一', exact: true }).locator('..').getByRole('button', { name: '移除子项' }).click();
+  await first.locator('[data-subitem-id="sub-0"]').getByRole('button', { name: '移除子待办' }).click();
   await expect(first.getByText('子项一', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('desktop-minimum.png') });
   expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true);
@@ -319,21 +377,29 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   expect(await page.evaluate(() => window.testState.todos.at(-1)?.dueDate)).toBe('2026-11-16');
   const quickCreated = page.locator('[data-todo-id="todo-2"]');
   await expect(quickCreated).toBeVisible();
-  await quickCreated.getByRole('button', { name: '编辑', exact: true }).click();
+  await quickCreated.getByRole('button', { name: '桌面回车直存', exact: true }).click();
+  await expect(detailSheet).toBeVisible();
+  await detailSheet.getByRole('button', { name: '编辑', exact: true }).click();
   const todoModal = page.locator('.desktop-todo-modal');
   await expect(todoModal).toBeVisible();
   await expect(todoModal.getByLabel('待办日期', { exact: true })).toHaveValue('2026-11-16');
   await page.screenshot({ path: testInfo.outputPath('desktop-todo-modal-edit.png') });
   await todoModal.getByRole('button', { name: '取消', exact: true }).click();
   await expect(todoModal).toHaveCount(0);
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
 
   // Even if a stored record carries a timestamp suffix (todo-b), the edit modal still populates YYYY-MM-DD.
   const timestamped = page.locator('[data-todo-id="todo-b"]');
-  await timestamped.getByRole('button', { name: '编辑', exact: true }).click();
+  await timestamped.getByRole('button', { name: '待办 B', exact: true }).click();
+  await expect(detailSheet).toBeVisible();
+  await detailSheet.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(todoModal).toBeVisible();
   await expect(todoModal.getByLabel('待办日期', { exact: true })).toHaveValue('2026-11-16');
   await todoModal.getByRole('button', { name: '取消', exact: true }).click();
   await expect(todoModal).toHaveCount(0);
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
 
   // Clicking '+' opens the unified create modal pre-filled with the selected calendar date.
   await page.getByRole('button', { name: '新建待办', exact: true }).click();
@@ -345,9 +411,11 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   await expect(todoModal).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面新增');
 
-  // Clicking the created todo opens the same unified modal in edit mode with Cancel / Save.
+  // Clicking the created todo opens the App detail sheet; clicking Edit inside opens the unified modal with Cancel / Save.
   const created = page.locator('[data-todo-id="todo-3"]');
   await created.getByRole('button', { name: '桌面新增', exact: true }).click();
+  await expect(detailSheet).toBeVisible();
+  await detailSheet.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(todoModal).toBeVisible();
   await expect(todoModal.getByText('已保存')).toHaveCount(0);
   await todoModal.getByLabel('标题', { exact: true }).fill('取消不会保存的标题');
@@ -355,13 +423,18 @@ test('desktop mode shows daily trees, edits both levels, pins and restores the w
   await expect(todoModal).toHaveCount(0);
   expect(await page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面新增');
 
-  await created.getByRole('button', { name: '桌面新增', exact: true }).click();
+  await detailSheet.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(todoModal).toBeVisible();
   await todoModal.getByLabel('标题', { exact: true }).fill('桌面编辑后的标题');
+  await todoModal.getByLabel('提醒时间', { exact: true }).fill('2026-11-16T09:30');
   await todoModal.getByRole('button', { name: '保存', exact: true }).click();
   await expect(todoModal).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.testState.todos.at(-1)?.title)).toBe('桌面编辑后的标题');
   expect(await page.evaluate(() => window.testState.todos.at(-1)?.dueDate)).toBe('2026-11-16');
+  expect(await page.evaluate(() => Boolean(window.testState.todos.at(-1)?.reminderAt))).toBe(true);
+  await expect(detailSheet.locator('.desktop-detail-sheet__reminder')).toContainText('09:30');
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
   const nextDayBadge = page.getByRole('button', { name: /^2026年11月16日/ }).locator('.desktop-calendar__badge');
   await expect(nextDayBadge).toHaveText('3');
   await expect(created.getByRole('img', { name: '优先级: 不紧急不重要', exact: true })).toBeVisible();
@@ -421,15 +494,18 @@ test('desktop calendar counts only incomplete todos and shows todo priorities', 
   await expect(badge(15)).toHaveCount(0);
   await first.getByRole('checkbox', { name: '标记未完成: 待办 A', exact: true }).uncheck();
   await expect(badge(15)).toHaveText('1');
-  await first.getByRole('button', { name: '添加子项', exact: true }).click();
-  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).fill('计数新增子项');
-  await first.getByRole('textbox', { name: '输入子项内容后按回车' }).press('Enter');
+  await first.getByRole('button', { name: '添加', exact: true }).click();
+  await page.getByRole('menuitem', { name: /添加子待办/ }).click();
+  await first.getByRole('textbox', { name: '输入子待办内容后按回车' }).fill('计数新增子项');
+  await first.getByRole('textbox', { name: '输入子待办内容后按回车' }).press('Enter');
   await expect(badge(15)).toHaveText('1');
-  await first.getByRole('button', { name: '子项 2', exact: true }).locator('..').getByRole('button', { name: '移除子项' }).click();
+  await first.locator('[data-subitem-id="sub-1"]').getByRole('button', { name: '移除子待办' }).click();
   await expect(badge(15)).toHaveText('1');
-  await first.getByRole('button', { name: '编辑', exact: true }).click();
-  await page.getByLabel('待办日期', { exact: true }).fill('2026-11-17');
-  await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+  await first.locator('> .desktop-tree__row .desktop-tree__title').click();
+  await page.locator('.desktop-detail-sheet').getByRole('button', { name: '编辑', exact: true }).click();
+  await page.locator('.desktop-todo-modal').getByLabel('待办日期', { exact: true }).fill('2026-11-17');
+  await page.locator('.desktop-todo-modal').getByRole('button', { name: '保存', exact: true }).click();
+  await page.locator('.desktop-detail-sheet').getByRole('button', { name: '关闭', exact: true }).click();
   await expect(badge(15)).toHaveCount(0);
   await expect(badge(17)).toHaveText('1');
   await day(17).click();
@@ -707,7 +783,7 @@ test('editing subitems uses completion controls and removes each row directly', 
   await expect(page.getByRole('button', { name: '删除选中', exact: true })).toHaveCount(0);
   await expect(page.locator('.subitems-list input[type="checkbox"]')).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('subitem-actions.png') });
-  await page.locator('.subitem-row').first().getByRole('button', { name: '移除子项' }).click();
+  await page.locator('.subitem-row').first().getByRole('button', { name: '移除子待办' }).click();
   await expect(page.locator('.subitem-row')).toHaveCount(1);
   await expect(page.locator('.subitem-row')).toContainText('子项二');
   expect(await page.evaluate(() => window.testState.todos[0].subitems.map(s => s.id))).toEqual(['sub-1']);
@@ -750,7 +826,7 @@ test('minus discards a pending subitem without saving it', async ({ page }) => {
   await fixture(page);
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   for (const keyboard of [false, true]) {
-    await page.getByRole('button', { name: '添加子项', exact: true }).click();
+    await page.getByRole('button', { name: '添加子待办', exact: true }).click();
     await page.locator('.subitem-input').fill('discard this child');
     if (keyboard) {
       await page.locator('.subitem-input').press('Tab');
@@ -768,7 +844,7 @@ test('subitem focus and window resizing keep the workspace anchored', async ({ p
   await page.setViewportSize({ width: 1042, height: 678 });
   await fixture(page);
   await page.getByRole('button', { name: '编辑', exact: true }).click();
-  await page.getByRole('button', { name: '添加子项', exact: true }).click();
+  await page.getByRole('button', { name: '添加子待办', exact: true }).click();
   await expect(page.locator('.subitem-input')).toBeFocused();
   await expect(page.locator('.subitem-input')).toHaveCSS('outline-style', 'none');
   const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
@@ -933,7 +1009,7 @@ test('close waits for unsaved content; failed save keeps the application open', 
 test('close flushes a pending subitem without requiring Enter', async ({ page }) => {
   await fixture(page);
   await page.getByRole('button', { name: '编辑', exact: true }).click();
-  await page.getByRole('button', { name: '添加子项', exact: true }).click();
+  await page.getByRole('button', { name: '添加子待办', exact: true }).click();
   await page.locator('.subitem-input').fill('pending child');
   await page.evaluate(() => window.testState.closeHandler?.());
   await expect.poll(() => page.evaluate(() => window.testState.closed)).toBe(1);
@@ -1174,4 +1250,341 @@ test('manual update check in About tab downloads and flushes pending edits befor
   await page.getByRole('button', { name: '重启并安装', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.testState.updateInstalls)).toBe(1);
   expect(await page.evaluate(() => window.testState.todos[0].detailMarkdown)).toBe('save before update restart');
+});
+
+test('sidebar and mini-window show circular checkboxes, clear group progress, and per-todo progress rings', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T02:00:00Z'));
+  await fixture(page, 'desktop');
+
+  const groupProgress = page.locator('[data-group-id="default"] .group-row__progress-wrap');
+  const todoARow = page.locator('.sidebar [data-todo-id="todo-a"]');
+  const todoBRow = page.locator('.sidebar [data-todo-id="todo-b"]');
+
+  // Priority vertical bar (::before) is removed on desktop todo rows.
+  const beforeContent = await todoARow.evaluate((el) => window.getComputedStyle(el, '::before').content);
+  expect(beforeContent).toBe('none');
+
+  // Circular checkbox is placed at the very front, aligned on the same horizontal center as the group folder icon.
+  const folderBox = await page.locator('[data-group-id="default"] .group-row__icon').boundingBox();
+  const checkBox = await todoARow.locator('.check-circle').boundingBox();
+  expect(folderBox && checkBox).toBeTruthy();
+  const folderCenter = folderBox!.x + folderBox!.width / 2;
+  const checkCenter = checkBox!.x + checkBox!.width / 2;
+  expect(Math.abs(folderCenter - checkCenter)).toBeLessThanOrEqual(1);
+
+  // Progress ring sits in the right meta cluster alongside the colored priority flag (unified blue).
+  await expect(todoARow.locator('.todo-row__meta .todo-progress-ring')).toBeVisible();
+  const flagColor = await todoARow.locator('.todo-row__priority').evaluate((el) => window.getComputedStyle(el).color);
+  expect(flagColor).toBe('rgb(90, 150, 227)');
+
+  // Initial state: todo-a has 2 incomplete subitems (0%), todo-b has no subitems and is incomplete (0%).
+  await expect(groupProgress).toHaveAttribute('aria-valuenow', '0');
+  await expect(groupProgress).not.toHaveClass(/is-complete/);
+  await expect(todoARow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+  await expect(todoBRow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+
+  // Complete 1 of 2 subitems on todo-a -> todo-a progress becomes 50%, group average becomes 25%.
+  await page.getByRole('button', { name: '子项一', exact: true }).click();
+  await expect(todoARow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+  await expect(todoARow.locator('.todo-row__badge')).toContainText('1/2');
+  await expect(groupProgress).toHaveAttribute('aria-valuenow', '25');
+  await expect(groupProgress).toHaveClass(/is-active/);
+
+  // Complete todo-b (no subitems) -> todo-b becomes 100% hollow green ring, group becomes 75%.
+  await todoBRow.locator('.check-circle').click();
+  await expect(todoBRow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+  await expect(todoBRow.getByRole('progressbar')).toHaveClass(/is-complete/);
+  await expect(todoBRow.locator('.todo-progress-ring__fill')).toHaveCount(0);
+  const completeRingStroke = await todoBRow.locator('.todo-progress-ring__arc').evaluate((el) => window.getComputedStyle(el).stroke);
+  expect(completeRingStroke).toBe('rgb(46, 184, 114)');
+  // Completed row divider stays at the bottom (never cuts across right-side icons at top: 50%).
+  const completedAfterTop = await todoBRow.evaluate((el) => window.getComputedStyle(el, '::after').bottom);
+  expect(completedAfterTop).toBe('0px');
+  await expect(groupProgress).toHaveAttribute('aria-valuenow', '75');
+  await page.screenshot({ path: testInfo.outputPath('sidebar-progress-partial.png') });
+
+  // Complete the remaining subitem on todo-a -> todo-a becomes 100% green, group hits 100% green.
+  await page.getByRole('button', { name: '子项二', exact: true }).click();
+  await expect(todoARow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+  await expect(todoARow.getByRole('progressbar')).toHaveClass(/is-complete/);
+  await expect(groupProgress).toHaveAttribute('aria-valuenow', '100');
+  await expect(groupProgress).toHaveClass(/is-complete/);
+  await page.screenshot({ path: testInfo.outputPath('sidebar-progress-complete.png') });
+
+  // Long unspaced title truncates with ellipsis and never pushes right-side meta icons out of the row.
+  const longTitle = 'SuperLongUnspacedTodoTitle_超长待办名称测试用于验证单行省略且绝不挤压右侧进度与优先级图标';
+  const quickEntry = page.getByRole('textbox', { name: '一键添加待办', exact: true });
+  await quickEntry.fill(longTitle);
+  await quickEntry.press('Enter');
+  const longRow = page.locator('.sidebar .todo-row', { hasText: longTitle });
+  await expect(longRow).toBeVisible();
+  await expect(longRow.locator('.todo-row__content strong')).toHaveAttribute('title', longTitle);
+  const longRowBox = await longRow.boundingBox();
+  const longMetaBox = await longRow.locator('.todo-row__meta').boundingBox();
+  expect(longRowBox && longMetaBox).toBeTruthy();
+  expect(longMetaBox!.x + longMetaBox!.width).toBeLessThanOrEqual(longRowBox!.x + longRowBox!.width + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('sidebar-progress-long-title.png') });
+
+  // Switch to mini-window mode: verify circular checkboxes and per-todo progress ring.
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.setViewportSize({ width: 420, height: 760 });
+  await expect(page.locator('.desktop-workspace input[type="checkbox"]')).toHaveCount(0);
+  const miniTodoA = page.locator('.desktop-workspace [data-todo-id="todo-a"]');
+  const miniTodoARing = miniTodoA.locator('> .desktop-tree__row').getByRole('progressbar');
+  const miniCheckbox = miniTodoA.getByRole('checkbox', { name: /待办 A/ });
+  await expect(miniCheckbox).toHaveClass(/check-circle/);
+  expect(await miniCheckbox.evaluate((el) => window.getComputedStyle(el).borderRadius)).toBe('50%');
+  await expect(miniTodoARing).toHaveAttribute('aria-valuenow', '100');
+  await expect(miniTodoARing).toHaveClass(/is-complete/);
+
+  // Uncheck one subitem in mini-window -> todo-a progress ring drops to 50% active.
+  await miniTodoA.getByRole('checkbox', { name: '标记未完成: 子项一', exact: true }).uncheck();
+  await expect(miniTodoARing).toHaveAttribute('aria-valuenow', '50');
+  await expect(miniTodoARing).toHaveClass(/is-active/);
+
+  // Quick-add a long unspaced todo without subitems:
+  // 1) no blank spacer before checkbox until subitems exist;
+  // 2) title truncates with ellipsis + hover title, keeping right-side indicators/actions inside row.
+  const miniLongTitle = 'MiniWindowSuperLongTitle_小窗超长待办标题验证单行省略不挤按钮';
+  const miniQuick = page.getByRole('textbox', { name: '添加当天待办', exact: true });
+  await miniQuick.fill(miniLongTitle);
+  await miniQuick.press('Enter');
+  const miniLongBranch = page.locator('.desktop-tree__branch', { hasText: miniLongTitle });
+  await expect(miniLongBranch).toBeVisible();
+  await expect(miniLongBranch.locator('.desktop-tree__spacer')).toHaveCount(0);
+  await expect(miniLongBranch.locator('.desktop-tree__toggle')).toHaveCount(0);
+  const miniLongTitleBtn = miniLongBranch.locator('.desktop-tree__title');
+  await expect(miniLongTitleBtn).toHaveAttribute('title', miniLongTitle);
+  const miniRowBox = await miniLongBranch.locator('.desktop-tree__row').boundingBox();
+  const miniActionsBox = await miniLongBranch.locator('.desktop-tree__actions').boundingBox();
+  expect(miniRowBox && miniActionsBox).toBeTruthy();
+  expect(miniActionsBox!.x + miniActionsBox!.width).toBeLessThanOrEqual(miniRowBox!.x + miniRowBox!.width + 0.5);
+  await page.screenshot({ path: testInfo.outputPath('mini-window-progress.png') });
+
+  // Once a subitem is added to that todo via the '+' popover menu, the collapse/expand toggle appears.
+  await miniLongBranch.getByRole('button', { name: '添加', exact: true }).click();
+  await page.getByRole('menuitem', { name: /添加子待办/ }).click();
+  await expect(miniLongBranch.locator('.desktop-tree__toggle')).toHaveCount(1);
+});
+
+test('work logs render reverse-chronological timeline with main/subitem scoping and live progress sync', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T06:30:00Z'));
+  await fixture(page, 'desktop');
+
+  // 1. Add a main-level work log on todo-a (which has 2 subitems).
+  const addWorkLogBtn = page.getByRole('button', { name: '添加工作记录', exact: true });
+  expect(await addWorkLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(90, 150, 227)');
+  await addWorkLogBtn.click();
+  const modal = page.locator('.work-log-modal');
+  await expect(modal).toBeVisible();
+  const saveLogBtn = modal.getByRole('button', { name: '保存记录', exact: true });
+  expect(await saveLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(90, 150, 227)');
+  await modal.getByLabel('本次工作内容', { exact: true }).fill('对齐需求范围与里程碑');
+  await modal.getByLabel('备注（可选）', { exact: true }).fill('优先交付核心模块');
+  await saveLogBtn.click();
+  await expect(modal).toHaveCount(0);
+
+  // 2. Add a subitem work log targeting 子项一 and adjust progress to 75%.
+  await page.getByRole('button', { name: '添加工作记录', exact: true }).click();
+  await expect(modal).toBeVisible();
+  await modal.getByLabel('记录归属', { exact: true }).selectOption('sub-0');
+  await modal.getByLabel('本次工作内容', { exact: true }).fill('完成接口鉴权改造与本地联调');
+  await modal.getByLabel('备注（可选）', { exact: true }).fill('待补并发单测');
+  await modal.getByRole('button', { name: '75%', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('work-log-modal.png') });
+  await modal.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(modal).toHaveCount(0);
+
+  // Main todo timeline shows both logs in reverse-chronological order with source badges & linked subitem name.
+  const mainSection = page.locator('.work-log-section');
+  const timelineItems = mainSection.locator('.work-log-item');
+  await expect(timelineItems).toHaveCount(2);
+  await expect(timelineItems.nth(0)).toContainText('子待办');
+  await expect(timelineItems.nth(0)).toContainText('子项一');
+  await expect(timelineItems.nth(0)).toContainText('0% → 75%');
+  await expect(timelineItems.nth(0)).toContainText('完成接口鉴权改造与本地联调');
+  await expect(timelineItems.nth(1)).toContainText('主待办');
+  await expect(timelineItems.nth(1)).toContainText('对齐需求范围与里程碑');
+
+  // Composite main progress = round((75 + 0) / 2) = 38%.
+  await expect(page.locator('.sidebar [data-todo-id="todo-a"]').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '38');
+  await page.screenshot({ path: testInfo.outputPath('work-log-main.png') });
+
+  // Clicking a subitem's log button opens a dedicated modal showing ONLY that subitem's logs,
+  // while the main todo detail pane continues showing all logs.
+  await page.locator('.subitem-row', { hasText: '子项一' }).locator('.subitem-log-button').click();
+  const subitemModal = page.locator('.subitem-work-log-modal');
+  await expect(subitemModal).toBeVisible();
+  await expect(subitemModal).toContainText('子项一');
+  await expect(subitemModal.locator('.work-log-item')).toHaveCount(1);
+  await expect(subitemModal.locator('.work-log-item').first()).toContainText('完成接口鉴权改造与本地联调');
+  await expect(timelineItems).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('work-log-subitem.png') });
+
+  // Close modal -> main todo timeline still shows both logs.
+  await subitemModal.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(subitemModal).toHaveCount(0);
+  await expect(timelineItems).toHaveCount(2);
+
+  // Clicking the linked subitem pill in the main timeline also opens the same subitem modal.
+  await timelineItems.nth(0).locator('.work-log-subitem-link').click();
+  await expect(subitemModal).toBeVisible();
+  await expect(subitemModal.locator('.work-log-item')).toHaveCount(1);
+  await subitemModal.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(subitemModal).toHaveCount(0);
+
+  // Edit & delete the top log (progress stays 75%).
+  await timelineItems.first().getByRole('button', { name: '编辑', exact: true }).click();
+  await modal.getByLabel('本次工作内容', { exact: true }).fill('完成接口鉴权改造（已修订）');
+  await modal.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(timelineItems.first()).toContainText('完成接口鉴权改造（已修订）');
+
+  await timelineItems.first().getByRole('button', { name: '删除', exact: true }).click();
+  await expect(timelineItems).toHaveCount(1);
+  await expect(page.locator('.sidebar [data-todo-id="todo-a"]').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '38');
+});
+
+test('mini-window supports week/month calendar toggle, aligned subitem circles, add popover, and App detail sheet with work logs', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-15T06:30:00Z'));
+  await fixture(page, 'desktop');
+
+  await page.getByRole('button', { name: '小窗模式 日历与当天待办' }).click();
+  await page.setViewportSize({ width: 380, height: 680 });
+  await expect(page.locator('.desktop-workspace')).toBeVisible();
+
+  // 1. Month view shows full month days (> 28); switching to Week view shows exactly 7 days.
+  expect(await page.locator('.desktop-calendar__day').count()).toBeGreaterThanOrEqual(28);
+  await page.locator('.desktop-calendar__view-switch').getByRole('button', { name: '周', exact: true }).click();
+  await expect(page.locator('.desktop-calendar__day')).toHaveCount(7);
+  await page.screenshot({ path: testInfo.outputPath('mini-week-view.png') });
+
+  // Shift next week & back via week arrows, then switch back to Month view.
+  await page.getByRole('button', { name: '下一周', exact: true }).click();
+  await expect(page.locator('.desktop-calendar__day')).toHaveCount(7);
+  await page.getByRole('button', { name: '上一周', exact: true }).click();
+  await page.locator('.desktop-calendar__view-switch').getByRole('button', { name: '月', exact: true }).click();
+  expect(await page.locator('.desktop-calendar__day').count()).toBeGreaterThanOrEqual(28);
+
+  // 2. Subitem circular checkbox aligns horizontally with parent todo circular checkbox (never to its left).
+  const todoABranch = page.locator('.desktop-workspace [data-todo-id="todo-a"]');
+  const parentCheckBox = await todoABranch.locator('> .desktop-tree__row .desktop-check-circle').boundingBox();
+  const childCheckBox = await todoABranch.locator('.desktop-tree__row--child .desktop-check-circle--child').first().boundingBox();
+  expect(parentCheckBox && childCheckBox).toBeTruthy();
+  const parentCenter = parentCheckBox!.x + parentCheckBox!.width / 2;
+  const childCenter = childCheckBox!.x + childCheckBox!.width / 2;
+  expect(Math.abs(parentCenter - childCenter)).toBeLessThanOrEqual(1);
+  expect(childCheckBox!.x).toBeGreaterThanOrEqual(parentCheckBox!.x);
+
+  // 3. Clicking '+' opens the popover menu with Add Subitem & Add Work Log.
+  await todoABranch.getByRole('button', { name: '添加', exact: true }).click();
+  const addMenu = page.locator('.desktop-add-popover');
+  await expect(addMenu).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('mini-add-popover.png') });
+
+  // Add a main todo work log via the '+' popover.
+  await addMenu.getByRole('menuitem', { name: /添加工作记录/ }).click();
+  const workLogSheet = page.locator('.work-log-modal--sheet');
+  await expect(workLogSheet).toBeVisible();
+  await expect(workLogSheet.locator('.desktop-sheet__handle')).toHaveCount(0);
+  await workLogSheet.getByLabel('本次工作内容', { exact: true }).fill('小窗主待办阶段同步');
+  await workLogSheet.getByLabel('备注（可选）', { exact: true }).fill('通过加号菜单快速录入');
+  await workLogSheet.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(workLogSheet).toHaveCount(0);
+
+  // Add a subitem work log directly from the subitem '+' trigger with EMPTY content, remark + 75% progress.
+  await todoABranch.locator('[data-subitem-id="sub-0"]').getByRole('button', { name: '添加工作记录', exact: true }).click();
+  await expect(workLogSheet).toBeVisible();
+  await workLogSheet.getByLabel('备注（可选）', { exact: true }).fill('子待办最新备注：联调通过');
+  await workLogSheet.getByRole('button', { name: '75%', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('mini-worklog-sheet.png') });
+  await workLogSheet.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(workLogSheet).toHaveCount(0);
+
+  // Live progress sync & Style A remark display rules:
+  // - todo-a HAS subitems -> main todo row does NOT display a remark even though it has a main log remark.
+  // - sub-0 has a non-empty latest remark -> displayed beneath 子项一; sub-1 has none -> no remark rendered.
+  await expect(todoABranch.locator('[data-subitem-id="sub-0"]').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
+  await expect(todoABranch.locator('> .desktop-tree__row').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '38');
+  await expect(todoABranch.locator('> .desktop-tree__row .desktop-tree__remark')).toHaveCount(0);
+  await expect(todoABranch.locator('[data-subitem-id="sub-0"] .desktop-tree__remark')).toHaveText('子待办最新备注：联调通过');
+  await expect(todoABranch.locator('[data-subitem-id="sub-1"] .desktop-tree__remark')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('mini-remarks-style-a.png') });
+
+  // Adding a newer subitem log with EMPTY remark clears the remark line under sub-0;
+  // then re-add with content + remark for downstream timeline assertions.
+  await todoABranch.locator('[data-subitem-id="sub-0"]').getByRole('button', { name: '添加工作记录', exact: true }).click();
+  await workLogSheet.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(workLogSheet).toHaveCount(0);
+  await expect(todoABranch.locator('[data-subitem-id="sub-0"] .desktop-tree__remark')).toHaveCount(0);
+
+  // Clean up the extra empty-remark log by switching to 2026-11-16 to verify solo todo (no subitems) shows its own latest remark.
+  await page.getByRole('button', { name: /^2026年11月16日/ }).click();
+  const todoBBranch = page.locator('.desktop-workspace [data-todo-id="todo-b"]');
+  await expect(todoBBranch.locator('.desktop-tree__remark')).toHaveCount(0);
+  await todoBBranch.getByRole('button', { name: '添加', exact: true }).click();
+  await page.getByRole('menuitem', { name: /添加工作记录/ }).click();
+  await workLogSheet.getByLabel('备注（可选）', { exact: true }).fill('独立待办最新备注展示');
+  await workLogSheet.getByRole('button', { name: '50%', exact: true }).click();
+  await workLogSheet.getByRole('button', { name: '保存记录', exact: true }).click();
+  await expect(workLogSheet).toHaveCount(0);
+  await expect(todoBBranch.locator('> .desktop-tree__row .desktop-tree__remark')).toHaveText('独立待办最新备注展示');
+  await page.screenshot({ path: testInfo.outputPath('mini-solo-remark-style-a.png') });
+
+  // Return to 2026-11-15 for detail sheet assertions.
+  await page.getByRole('button', { name: /^2026年11月15日/ }).click();
+
+  // 4. Clicking todo title opens the roomy detail modal (no mobile pull handle, not direct edit modal).
+  await todoABranch.locator('> .desktop-tree__row .desktop-tree__title').click();
+  const detailSheet = page.locator('.desktop-detail-sheet');
+  await expect(detailSheet).toBeVisible();
+  await expect(detailSheet.locator('.desktop-sheet__handle')).toHaveCount(0);
+  await expect(page.locator('.desktop-todo-modal')).toHaveCount(0);
+  await expect(detailSheet.locator('.desktop-timeline__item')).toHaveCount(3);
+  await expect(detailSheet.locator('.desktop-timeline__item').nth(0)).toContainText('子待办');
+  await expect(detailSheet.locator('.desktop-timeline__item').nth(0)).toContainText('子项一');
+  await expect(detailSheet.locator('.desktop-timeline__item').nth(1)).toContainText('0% → 75%');
+  await expect(detailSheet.locator('.desktop-timeline__item').nth(2)).toContainText('主待办');
+  await page.screenshot({ path: testInfo.outputPath('mini-detail-main.png') });
+
+  // Switch to '详情与子待办' tab.
+  await detailSheet.getByRole('tab', { name: /详情与子待办/ }).click();
+  await expect(detailSheet.locator('.desktop-detail-subitem-card')).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('mini-detail-info.png') });
+
+  // Drill down into 子项一 -> shows ONLY sub-0's work logs and displays priority badge in top-left (no '返回主待办' button).
+  await detailSheet.locator('.desktop-detail-subitem-card__main', { hasText: '子项一' }).click();
+  await expect(detailSheet.getByRole('button', { name: '返回主待办', exact: true })).toHaveCount(0);
+  await expect(detailSheet.locator('.desktop-detail-sheet__priority')).toBeVisible();
+  await expect(detailSheet.getByRole('button', { name: '添加工作记录', exact: true })).toBeVisible();
+  await expect(detailSheet.locator('.desktop-timeline__item')).toHaveCount(2);
+  await expect(detailSheet.locator('.desktop-timeline__item').nth(1)).toContainText('子待办最新备注：联调通过');
+  await page.screenshot({ path: testInfo.outputPath('mini-detail-subitem.png') });
+
+  // Close subitem detail modal and inspect an empty subitem (子项二) -> empty hint has no directional "右上角" wording.
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
+
+  await todoABranch.locator('[data-subitem-id="sub-1"] .desktop-tree__title').click();
+  await expect(detailSheet).toBeVisible();
+  await expect(detailSheet.locator('.desktop-detail-sheet__priority')).toBeVisible();
+  await expect(detailSheet.locator('.desktop-detail-empty-box')).not.toContainText('右上角');
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
+
+  // 5. Resizing mini-window wider fluidly expands the calendar grid and detail modal without clipping.
+  const narrowCalBox = await page.locator('.desktop-calendar__inner').boundingBox();
+  await page.setViewportSize({ width: 600, height: 740 });
+  const wideCalBox = await page.locator('.desktop-calendar__inner').boundingBox();
+  expect(narrowCalBox && wideCalBox).toBeTruthy();
+  expect(wideCalBox!.width).toBeGreaterThan(narrowCalBox!.width + 150);
+  expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('mini-resized-wide.png') });
+
+  await todoABranch.locator('> .desktop-tree__row .desktop-tree__title').click();
+  await expect(detailSheet).toBeVisible();
+  const wideModalBox = await detailSheet.boundingBox();
+  expect(wideModalBox!.width).toBeGreaterThan(500);
+  await page.screenshot({ path: testInfo.outputPath('mini-detail-wide.png') });
+  await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(detailSheet).toHaveCount(0);
 });

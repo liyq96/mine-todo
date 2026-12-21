@@ -141,3 +141,38 @@ func TestCreateTodoPreservesDueDateString(t *testing.T) {
 		t.Fatalf("bootstrap todos = %+v, want DueDate=2026-12-05", data.Todos)
 	}
 }
+
+func TestWorkLogAllowsEmptyContentAndRemark(t *testing.T) {
+	app := newTestApp(t)
+	todo, err := app.CreateTodo(store.CreateTodoInput{Title: "progress only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Only TodoID is required: empty content & empty remark with progress update succeeds.
+	updated, err := app.CreateTodoWorkLog(store.CreateTodoWorkLogInput{
+		TodoID:         todo.ID,
+		UpdateProgress: true,
+		Progress:       50,
+	})
+	if err != nil {
+		t.Fatalf("CreateTodoWorkLog with empty content failed: %v", err)
+	}
+	if updated.Progress != 50 || len(updated.WorkLogs) != 1 {
+		t.Fatalf("unexpected progress/logs: progress=%d logs=%d", updated.Progress, len(updated.WorkLogs))
+	}
+
+	// Updating work log to remark-only (empty content) also succeeds.
+	updated, err = app.UpdateTodoWorkLog(store.UpdateTodoWorkLogInput{
+		TodoID:  todo.ID,
+		ID:      updated.WorkLogs[0].ID,
+		Content: "",
+		Remark:  "only remark saved",
+	})
+	if err != nil {
+		t.Fatalf("UpdateTodoWorkLog with empty content failed: %v", err)
+	}
+	if updated.WorkLogs[0].Content != "" || updated.WorkLogs[0].Remark != "only remark saved" {
+		t.Fatalf("unexpected updated log: %+v", updated.WorkLogs[0])
+	}
+}

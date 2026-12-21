@@ -3,7 +3,18 @@ import type { Dispatch, SetStateAction } from 'react';
 import { emptyDraft, fromTodo, persistableDraft, readError, sortTodos } from '../lib/todos';
 import { backend } from '../lib/wails';
 import { useTodoAutosave } from './useTodoAutosave';
-import type { BootstrapResponse, AppConfig, Note, Todo, TodoDraft, TodoGroup, TrashData } from '../types';
+import type {
+  AppConfig,
+  BootstrapResponse,
+  CreateTodoWorkLogInput,
+  DeleteTodoWorkLogInput,
+  Note,
+  Todo,
+  TodoDraft,
+  TodoGroup,
+  TrashData,
+  UpdateTodoWorkLogInput,
+} from '../types';
 
 type UseTodoWorkspaceArgs = {
   unknownErrorText: string;
@@ -175,6 +186,7 @@ export function useTodoWorkspace({
       summary?: string;
       detailMarkdown?: string;
       priority?: Todo['priority'];
+      reminderAt?: string;
       enterEditMode?: boolean;
     },
   ) {
@@ -197,7 +209,7 @@ export function useTodoWorkspace({
         detailMarkdown: options?.detailMarkdown ?? '',
         dueDate,
         priority: options?.priority ?? 'q4',
-        reminderAt: '',
+        reminderAt: options?.reminderAt ?? '',
         tags: [],
         noteIds: [],
         isFavorite: false,
@@ -227,6 +239,7 @@ export function useTodoWorkspace({
       title: string;
       summary: string;
       dueDate: string;
+      reminderAt: string;
       priority: Todo['priority'];
       detailMarkdown: string;
     },
@@ -244,7 +257,7 @@ export function useTodoWorkspace({
         detailMarkdown: fields.detailMarkdown,
         dueDate: fields.dueDate,
         priority: fields.priority,
-        reminderAt: todo.reminderAt,
+        reminderAt: fields.reminderAt,
         tags: todo.tags,
         noteIds: todo.noteIds,
         isFavorite: todo.isFavorite,
@@ -458,6 +471,51 @@ export function useTodoWorkspace({
     }
   }
 
+  async function handleCreateWorkLog(input: CreateTodoWorkLogInput) {
+    setSaving(true);
+    try {
+      const updated = await backend.createTodoWorkLog(input);
+      syncUpdatedTodo(updated, isEditing);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleUpdateWorkLog(input: UpdateTodoWorkLogInput) {
+    setSaving(true);
+    try {
+      const updated = await backend.updateTodoWorkLog(input);
+      syncUpdatedTodo(updated, isEditing);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteWorkLog(input: DeleteTodoWorkLogInput) {
+    setSaving(true);
+    try {
+      const updated = await backend.deleteTodoWorkLog(input);
+      syncUpdatedTodo(updated, isEditing);
+      setError('');
+      return true;
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return {
     setConfig,
     appVersion,
@@ -506,5 +564,8 @@ export function useTodoWorkspace({
     handleUpdateTodoFields,
     handleDeleteTodo,
     handleToggleCompleted,
+    handleCreateWorkLog,
+    handleUpdateWorkLog,
+    handleDeleteWorkLog,
   };
 }

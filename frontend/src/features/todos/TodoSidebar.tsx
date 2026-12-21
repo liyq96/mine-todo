@@ -18,9 +18,11 @@ import {
 } from '@tabler/icons-react';
 import type { NoteFilter, TodoSmartView, WorkspaceMode } from '../../appTypes';
 import { matchesTodoView } from '../../lib/productivity';
+import { computeGroupProgress, computeTodoProgress } from '../../lib/todos';
 import type { Note, Todo, TodoGroup, TodoPriority } from '../../types';
 import { SidebarFilterMenu } from './SidebarFilterMenu';
 import { SidebarNoteList } from './SidebarNoteList';
+import { TodoProgressRing } from './TodoProgressRing';
 
 type DragPayload =
   | { kind: 'group'; id: string }
@@ -70,6 +72,8 @@ type SidebarCopy = {
   archivedNotes: string;
   priorityLabel: string;
   priorities: Record<TodoPriority, string>;
+  todoProgressLabel: (percent: number, completed: number, total: number, hasSubitems: boolean) => string;
+  groupProgressLabel: (percent: number, completed: number, total: number) => string;
   pin: string;
   favorite: string;
   trash: string;
@@ -409,8 +413,12 @@ export function TodoSidebar({
             {!loading && (smartView !== 'all' || selectedTag) && visibleTodos.length === 0 ? <p className="empty-state">{copy.emptyTodos}</p> : null}
             {!loading && groups.map((group) => {
               const items = groupedTodos.get(group.id) ?? [];
-              const completedCount = items.filter((item) => item.isCompleted).length;
-              const progress = items.length ? Math.round((completedCount / items.length) * 100) : 0;
+              const groupProgress = computeGroupProgress(items);
+              const groupProgressText = copy.groupProgressLabel(
+                groupProgress.percent,
+                groupProgress.completedCount,
+                groupProgress.totalCount,
+              );
               const isDefaultGroup = group.id === 'default';
               const isEditingGroup = editingGroupId === group.id;
               const isCollapsed = collapsedGroupIds.includes(group.id);
@@ -469,7 +477,18 @@ export function TodoSidebar({
                         <span className={`group-row__icon ${isCollapsed ? 'is-collapsed' : ''}`} aria-hidden="true">{isCollapsed ? <IconFolder size={17} stroke={1.9} /> : <IconFolderOpen size={17} stroke={1.9} />}</span>
                         <span className="group-row__label">
                           <span className="group-row__name">{group.name || copy.defaultGroupName}</span>
-                          <span className="group-row__progress" aria-label={`${completedCount} / ${items.length}`}><span style={{ width: `${progress}%` }} /></span>
+                          <span
+                            className={`group-row__progress-wrap${groupProgress.isComplete ? ' is-complete' : groupProgress.percent > 0 ? ' is-active' : ''}`}
+                            role="progressbar"
+                            aria-label={groupProgressText}
+                            aria-valuenow={groupProgress.percent}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            title={groupProgressText}
+                          >
+                            <span className="group-row__progress"><span style={{ width: `${groupProgress.percent}%` }} /></span>
+                            <span className="group-row__percent">{groupProgress.percent}%</span>
+                          </span>
                         </span>
                         <span className="group-row__count">{items.length}</span>
                       </button>
@@ -493,6 +512,13 @@ export function TodoSidebar({
                   <div className={`group-section__todos ${isCollapsed ? 'is-collapsed' : ''}`}>
                     {items.length === 0 ? <p className="group-empty">{copy.emptyGroup}</p> : null}
                     {items.map((todo) => {
+                      const todoProgress = computeTodoProgress(todo);
+                      const todoProgressText = copy.todoProgressLabel(
+                        todoProgress.percent,
+                        todoProgress.completed,
+                        todoProgress.total,
+                        todoProgress.hasSubitems,
+                      );
                       const isTodoDragging = dragging?.kind === 'todo' && dragging.id === todo.id;
                       const todoDropClass = dropTarget?.kind === 'todo' && dropTarget.id === todo.id
                         ? (dropTarget.position === 'before' ? 'is-drag-over-before' : 'is-drag-over-after')
@@ -529,26 +555,32 @@ export function TodoSidebar({
                             handleTodoDrop(group.id, todo.id, position);
                           }}
                           onDragEnd={clearDragState}
-                          className={`todo-row is-priority-${todo.priority} ${selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''} ${isTodoDragging ? 'is-dragging' : ''} ${todoDropClass}`}
+                          className={`todo-row ${selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''} ${isTodoDragging ? 'is-dragging' : ''} ${todoDropClass}`}
                         >
                           <button type="button" className={`check-circle ${todo.isCompleted ? 'is-completed' : ''}`} disabled={togglingTodoIds.includes(todo.id)} aria-busy={togglingTodoIds.includes(todo.id)} onClick={() => onToggleCompleted(todo)} aria-label={todo.title} aria-pressed={todo.isCompleted}>
                             {todo.isCompleted ? <IconCheck size={9} stroke={2.8} /> : null}
                           </button>
                           <button ref={(node) => onRegisterTodoRef(todo.id, node)} type="button" className="todo-row__main" onClick={() => onSelectTodo(todo)}>
                             <span className="todo-row__content">
-                              <strong>{todo.title || copy.untitledTodo}</strong>
-                              {todo.summary ? <span>{todo.summary}</span> : null}
+                              <strong title={todo.title || copy.untitledTodo}>{todo.title || copy.untitledTodo}</strong>
+                              {todo.summary ? <span title={todo.summary}>{todo.summary}</span> : null}
                             </span>
                             <span className="todo-row__meta">
+                              <TodoProgressRing
+                                percent={todoProgress.percent}
+                                label={todoProgressText}
+                                size={15}
+                                className="todo-row__progress"
+                              />
                               {todo.isFavorite ? <IconStarFilled className="todo-row__favorite" size={13} aria-hidden="true" /> : null}
                               <span
-                                className={`todo-row__priority is-${todo.priority}`}
+                                className={`todo-row__priority is-priority-${todo.priority}`}
                                 title={copy.priorities[todo.priority]}
                                 aria-label={`${copy.priorityLabel}: ${copy.priorities[todo.priority]}`}
                               >
                                 <IconFlag3 size={13} stroke={1.8} aria-hidden="true" />
                               </span>
-                              {todo.subitems.length ? <span className="todo-row__badge"><IconListCheck size={11} stroke={2} aria-hidden="true" />{todo.subitems.length}</span> : null}
+                              {todo.subitems.length ? <span className="todo-row__badge"><IconListCheck size={11} stroke={2} aria-hidden="true" />{todoProgress.completed}/{todoProgress.total}</span> : null}
                             </span>
                           </button>
                         </div>

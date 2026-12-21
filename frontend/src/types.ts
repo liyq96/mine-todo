@@ -3,8 +3,43 @@ export interface TodoSubitem {
   todoId: string;
   content: string;
   isCompleted: boolean;
+  progress?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TodoWorkLog {
+  id: string;
+  todoId: string;
+  subitemId: string;
+  subitemTitle: string;
+  content: string;
+  remark: string;
+  progressBefore: number | null;
+  progressAfter: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTodoWorkLogInput {
+  todoId: string;
+  subitemId: string;
+  content: string;
+  remark: string;
+  updateProgress: boolean;
+  progress: number;
+}
+
+export interface UpdateTodoWorkLogInput {
+  todoId: string;
+  id: string;
+  content: string;
+  remark: string;
+}
+
+export interface DeleteTodoWorkLogInput {
+  todoId: string;
+  id: string;
 }
 
 export interface TodoGroup {
@@ -87,6 +122,7 @@ export interface Todo {
   summary: string;
   detailMarkdown: string;
   isCompleted: boolean;
+  progress?: number;
   dueDate: string;
   priority: TodoPriority;
   reminderAt: string;
@@ -98,6 +134,7 @@ export interface Todo {
   isTrashed: boolean;
   trashedAt: string | null;
   subitems: TodoSubitem[];
+  workLogs?: TodoWorkLog[];
   createdAt: string;
   updatedAt: string;
 }

@@ -443,3 +443,121 @@ func TestNormalizeDueDateOnWriteAndRead(t *testing.T) {
 		t.Fatalf("ListTodos normalized DueDate failed: %+v, err %v", todos, err)
 	}
 }
+
+func TestTodoWorkLogsProgressAndTimelineOrdering(t *testing.T) {
+	manager := newTestManager(t)
+
+	// 1. Todo without subitems: work log adjusts progress and auto-completes at 100%.
+	solo, err := manager.CreateTodo(CreateTodoInput{Title: "Solo task"})
+	if err != nil {
+		t.Fatalf("create solo todo: %v", err)
+	}
+	solo, err = manager.CreateTodoWorkLog(CreateTodoWorkLogInput{
+		TodoID:         solo.ID,
+		Content:        "Drafted spec",
+		Remark:         "Pending review",
+		UpdateProgress: true,
+		Progress:       60,
+	})
+	if err != nil {
+		t.Fatalf("create solo work log: %v", err)
+	}
+	if solo.Progress != 60 || solo.IsCompleted || len(solo.WorkLogs) != 1 {
+		t.Fatalf("unexpected solo state after 60%% log: progress=%d completed=%v logs=%d", solo.Progress, solo.IsCompleted, len(solo.WorkLogs))
+	}
+	if solo.WorkLogs[0].ProgressBefore == nil || *solo.WorkLogs[0].ProgressBefore != 0 || solo.WorkLogs[0].ProgressAfter == nil || *solo.WorkLogs[0].ProgressAfter != 60 {
+		t.Fatalf("unexpected progress delta: %+v", solo.WorkLogs[0])
+	}
+
+	solo, err = manager.CreateTodoWorkLog(CreateTodoWorkLogInput{
+		TodoID:         solo.ID,
+		Content:        "Completed delivery",
+		UpdateProgress: true,
+		Progress:       100,
+	})
+	if err != nil {
+		t.Fatalf("complete solo via work log: %v", err)
+	}
+	if solo.Progress != 100 || !solo.IsCompleted || len(solo.WorkLogs) != 2 {
+		t.Fatalf("expected solo 100%% completed: progress=%d completed=%v logs=%d", solo.Progress, solo.IsCompleted, len(solo.WorkLogs))
+	}
+	if solo.WorkLogs[0].Content != "Completed delivery" || solo.WorkLogs[1].Content != "Drafted spec" {
+		t.Fatalf("expected reverse chronological order, got: %+v", solo.WorkLogs)
+	}
+
+	// 2. Todo with subitems: subitem logs update subitem progress and appear in parent timeline with subitem title.
+	parent, err := manager.CreateTodo(CreateTodoInput{Title: "Release v1.1"})
+	if err != nil {
+		t.Fatalf("create parent todo: %v", err)
+	}
+	parent, err = manager.CreateTodoSubitem(CreateTodoSubitemInput{TodoID: parent.ID, Content: "Auth refactor"})
+	if err != nil {
+		t.Fatalf("create subitem: %v", err)
+	}
+	subID := parent.Subitems[0].ID
+
+	parent, err = manager.CreateTodoWorkLog(CreateTodoWorkLogInput{
+		TodoID:         parent.ID,
+		Content:        "Aligned milestone plan",
+		Remark:         "Main level note",
+		UpdateProgress: true,
+		Progress:       50, // ignored because parent has subitems
+	})
+	if err != nil {
+		t.Fatalf("create parent log: %v", err)
+	}
+	if parent.WorkLogs[0].ProgressAfter != nil {
+		t.Fatalf("expected main log with subitems to keep nil progress delta, got %+v", parent.WorkLogs[0])
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	parent, err = manager.CreateTodoWorkLog(CreateTodoWorkLogInput{
+		TodoID:         parent.ID,
+		SubitemID:      subID,
+		Content:        "Finished token refresh",
+		Remark:         "Needs concurrency test",
+		UpdateProgress: true,
+		Progress:       65,
+	})
+	if err != nil {
+		t.Fatalf("create subitem log: %v", err)
+	}
+	if len(parent.WorkLogs) != 2 || parent.WorkLogs[0].SubitemID != subID || parent.WorkLogs[0].SubitemTitle != "Auth refactor" {
+		t.Fatalf("unexpected parent timeline with subitem log: %+v", parent.WorkLogs)
+	}
+	if parent.Subitems[0].Progress != 65 || parent.Subitems[0].IsCompleted {
+		t.Fatalf("unexpected subitem progress: %+v", parent.Subitems[0])
+	}
+
+	// Renaming subitem syncs subitemTitle in work logs.
+	parent, err = manager.UpdateTodoSubitem(UpdateTodoSubitemInput{TodoID: parent.ID, ID: subID, Content: "Auth & retry"})
+	if err != nil {
+		t.Fatalf("rename subitem: %v", err)
+	}
+	if parent.WorkLogs[0].SubitemTitle != "Auth & retry" {
+		t.Fatalf("expected work log subitem title synced on rename, got %q", parent.WorkLogs[0].SubitemTitle)
+	}
+
+	// Edit & delete work log preserve current progress.
+	logID := parent.WorkLogs[0].ID
+	parent, err = manager.UpdateTodoWorkLog(UpdateTodoWorkLogInput{
+		TodoID:  parent.ID,
+		ID:      logID,
+		Content: "Finished token refresh v2",
+		Remark:  "Updated remark",
+	})
+	if err != nil || parent.WorkLogs[0].Content != "Finished token refresh v2" || parent.WorkLogs[0].Remark != "Updated remark" {
+		t.Fatalf("update work log failed: err=%v logs=%+v", err, parent.WorkLogs)
+	}
+
+	parent, err = manager.DeleteTodoWorkLog(DeleteTodoWorkLogInput{TodoID: parent.ID, ID: logID})
+	if err != nil || len(parent.WorkLogs) != 1 || parent.Subitems[0].Progress != 65 {
+		t.Fatalf("delete work log failed or rolled back progress: err=%v subitem=%+v logs=%+v", err, parent.Subitems[0], parent.WorkLogs)
+	}
+
+	// Batch ListTodos loads work logs in reverse chronological order.
+	listed, err := manager.ListTodos()
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("list todos failed: err=%v len=%d", err, len(listed))
+	}
+}

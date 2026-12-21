@@ -1,5 +1,6 @@
 import {
   IconArchive,
+  IconClock,
   IconEdit,
   IconEye,
   IconListCheck,
@@ -9,12 +10,17 @@ import {
   IconStarFilled,
   IconTrash,
 } from '@tabler/icons-react';
-import { useMemo, useState } from 'react';
-import type { PendingSubitem, SaveStatus } from '../../appTypes';
-import type { Note, Todo, TodoDraft, TodoGroup, TodoSubitem } from '../../types';
+import { useEffect, useMemo, useState } from 'react';
+import type { Locale, PendingSubitem, SaveStatus } from '../../appTypes';
+import { computeSubitemProgress, computeTodoProgress } from '../../lib/todos';
+import type { CreateTodoWorkLogInput, Note, Todo, TodoDraft, TodoGroup, TodoSubitem, UpdateTodoWorkLogInput } from '../../types';
 import { RelationPickerDialog } from '../relations/RelationPickerDialog';
+import { SubitemWorkLogModal } from './SubitemWorkLogModal';
 import { TodoProperties } from './TodoProperties';
 import type { TodoPropertiesCopy } from './TodoProperties';
+import { TodoProgressRing } from './TodoProgressRing';
+import { TodoWorkLogSection } from './TodoWorkLogSection';
+import type { WorkLogSectionCopy } from './TodoWorkLogSection';
 import { SaveIndicator } from '../_primitives/SaveIndicator';
 
 type DetailCopy = TodoPropertiesCopy & {
@@ -47,11 +53,17 @@ type DetailCopy = TodoPropertiesCopy & {
   archive: string;
   saveStatus: Record<SaveStatus, string>;
   retrySave: string;
+  workLog: WorkLogSectionCopy & {
+    subitemLogsButton: (count: number) => string;
+    progressSummaryTitle: (hasSubitems: boolean) => string;
+    progressSubitemsRatio: (completed: number, total: number) => string;
+  };
 };
 
 type TodoDetailPaneProps = {
   error: string;
   selectedTodo: Todo | null;
+  locale: Locale;
   copy: DetailCopy;
   createdAtText: string;
   saveStatus: SaveStatus;
@@ -82,6 +94,9 @@ type TodoDetailPaneProps = {
   onCommitPendingSubitem: (id: string) => void;
   onRemovePendingSubitem: (id: string) => void;
   onToggleSubitemCompleted: (subitem: TodoSubitem) => void;
+  onCreateWorkLog: (input: CreateTodoWorkLogInput) => Promise<boolean>;
+  onUpdateWorkLog: (input: UpdateTodoWorkLogInput) => Promise<boolean>;
+  onDeleteWorkLog: (todoId: string, logId: string) => Promise<boolean>;
   formattedDraftDueDate: string;
   formattedSelectedDueDate: string;
 };
@@ -89,6 +104,7 @@ type TodoDetailPaneProps = {
 export function TodoDetailPane({
   error,
   selectedTodo,
+  locale,
   copy,
   createdAtText,
   saveStatus,
@@ -119,10 +135,39 @@ export function TodoDetailPane({
   onCommitPendingSubitem,
   onRemovePendingSubitem,
   onToggleSubitemCompleted,
+  onCreateWorkLog,
+  onUpdateWorkLog,
+  onDeleteWorkLog,
   formattedDraftDueDate,
   formattedSelectedDueDate,
 }: TodoDetailPaneProps) {
   const [isRelationPickerOpen, setIsRelationPickerOpen] = useState(false);
+  const [inspectingSubitemId, setInspectingSubitemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInspectingSubitemId(null);
+  }, [selectedTodo?.id]);
+
+  const inspectingSubitem = useMemo(
+    () => (selectedTodo && inspectingSubitemId
+      ? selectedTodo.subitems.find((item) => item.id === inspectingSubitemId) ?? null
+      : null),
+    [inspectingSubitemId, selectedTodo],
+  );
+
+  const todoProgress = useMemo(
+    () => (selectedTodo ? computeTodoProgress(selectedTodo) : null),
+    [selectedTodo],
+  );
+
+  const subitemLogCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const log of selectedTodo?.workLogs ?? []) {
+      if (!log.subitemId) continue;
+      counts.set(log.subitemId, (counts.get(log.subitemId) ?? 0) + 1);
+    }
+    return counts;
+  }, [selectedTodo?.workLogs]);
   const activeNoteIds = useMemo(() => draft.noteIds.filter((id) => notes.some((note) => note.id === id)), [draft.noteIds, notes]);
   const activeGroupName = useMemo(
     () => groups.find((group) => group.id === draft.groupId)?.name ?? selectedGroupName,
@@ -381,23 +426,45 @@ export function TodoDetailPane({
           ) : (
             <>
               <section className="detail-section">
-                <div className="detail-static">
-                  <h1 className="detail-title">{selectedTodo.title || copy.untitledTodo}</h1>
-                  {selectedTodo.summary ? <p className="detail-summary">{selectedTodo.summary}</p> : null}
-                  <div className="detail-date-display">
-                    <span>{copy.groupLabel}</span>
-                    <strong>{selectedGroupName}</strong>
+                <div className="detail-static-layout">
+                  <div className="detail-static">
+                    <h1 className="detail-title">{selectedTodo.title || copy.untitledTodo}</h1>
+                    {selectedTodo.summary ? <p className="detail-summary">{selectedTodo.summary}</p> : null}
+                    <div className="detail-date-display">
+                      <span>{copy.groupLabel}</span>
+                      <strong>{selectedGroupName}</strong>
+                    </div>
+                    <div className="detail-date-display">
+                      <span>{copy.dueDateLabel}</span>
+                      <strong>{formattedSelectedDueDate}</strong>
+                    </div>
+                    <div className="detail-static__chips">
+                      <span className={`detail-priority-chip is-${selectedTodo.priority}`}>
+                        {copy.priorities[selectedTodo.priority]}
+                      </span>
+                      {selectedTodo.tags.map((tag) => <span key={tag}>#{tag}</span>)}
+                    </div>
                   </div>
-                  <div className="detail-date-display">
-                    <span>{copy.dueDateLabel}</span>
-                    <strong>{formattedSelectedDueDate}</strong>
-                  </div>
-                  <div className="detail-static__chips">
-                    <span className={`detail-priority-chip is-${selectedTodo.priority}`}>
-                      {copy.priorities[selectedTodo.priority]}
-                    </span>
-                    {selectedTodo.tags.map((tag) => <span key={tag}>#{tag}</span>)}
-                  </div>
+                  {todoProgress ? (
+                    <div className={`detail-progress-card${todoProgress.isComplete ? ' is-complete' : todoProgress.percent > 0 ? ' is-active' : ''}`}>
+                      <TodoProgressRing
+                        percent={todoProgress.percent}
+                        label={`${todoProgress.percent}%`}
+                        size={32}
+                      />
+                      <div className="detail-progress-card__copy">
+                        <span className="detail-progress-card__label">
+                          {copy.workLog.progressSummaryTitle(todoProgress.hasSubitems)}
+                        </span>
+                        <div className="detail-progress-card__stats">
+                          <strong>{todoProgress.percent}%</strong>
+                          {todoProgress.hasSubitems ? (
+                            <span>{copy.workLog.progressSubitemsRatio(todoProgress.completed, todoProgress.total)}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </section>
 
@@ -413,29 +480,71 @@ export function TodoDetailPane({
                 <div className="subitems-list">
                   {visibleSubitems.length === 0 ? <p className="subitems-empty">{copy.emptySubitems}</p> : null}
 
-                  {visibleSubitems.map((subitem) => (
-                    <div
-                      key={subitem.id}
-                      className={`subitem-row is-view ${subitem.isCompleted ? 'is-completed' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        className="subitem-complete-button"
-                        onClick={() => onToggleSubitemCompleted(subitem)}
-                        aria-pressed={subitem.isCompleted}
-                        disabled={saving}
+                  {visibleSubitems.map((subitem) => {
+                    const subProgress = computeSubitemProgress(subitem);
+                    const subLogCount = subitemLogCounts.get(subitem.id) ?? 0;
+                    return (
+                      <div
+                        key={subitem.id}
+                        className={`subitem-row is-view ${subitem.isCompleted ? 'is-completed' : ''}`}
                       >
-                        <span className={`subitem-checkbox ${subitem.isCompleted ? 'is-checked' : ''}`}>
-                          {subitem.isCompleted ? '✓' : ''}
-                        </span>
-                        <span className="subitem-content">{subitem.content}</span>
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          type="button"
+                          className="subitem-complete-button"
+                          onClick={() => onToggleSubitemCompleted(subitem)}
+                          aria-pressed={subitem.isCompleted}
+                          disabled={saving}
+                        >
+                          <span className={`subitem-checkbox ${subitem.isCompleted ? 'is-checked' : ''}`}>
+                            {subitem.isCompleted ? '✓' : ''}
+                          </span>
+                          <span className="subitem-content">{subitem.content}</span>
+                        </button>
+                        <div className="subitem-row__work-meta">
+                          <span className={`subitem-progress-pill${subProgress >= 100 ? ' is-complete' : subProgress > 0 ? ' is-active' : ''}`}>
+                            <span className="subitem-progress-pill__track">
+                              <span style={{ width: `${subProgress}%` }} />
+                            </span>
+                            <span className="subitem-progress-pill__value">{subProgress}%</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="subitem-log-button"
+                            onClick={() => setInspectingSubitemId(subitem.id)}
+                          >
+                            <IconClock size={12} stroke={2} aria-hidden="true" />
+                            <span>{copy.workLog.subitemLogsButton(subLogCount)}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             </>
           )}
+          <TodoWorkLogSection
+            todo={selectedTodo}
+            saving={saving}
+            locale={locale}
+            copy={copy.workLog}
+            onInspectSubitem={setInspectingSubitemId}
+            onCreateWorkLog={onCreateWorkLog}
+            onUpdateWorkLog={onUpdateWorkLog}
+            onDeleteWorkLog={onDeleteWorkLog}
+          />
+          <SubitemWorkLogModal
+            isOpen={inspectingSubitem !== null}
+            todo={selectedTodo}
+            subitem={inspectingSubitem}
+            saving={saving}
+            locale={locale}
+            copy={copy.workLog}
+            onClose={() => setInspectingSubitemId(null)}
+            onCreateWorkLog={onCreateWorkLog}
+            onUpdateWorkLog={onUpdateWorkLog}
+            onDeleteWorkLog={onDeleteWorkLog}
+          />
           <RelationPickerDialog
             isOpen={isRelationPickerOpen}
             title={copy.linkedNotesLabel}

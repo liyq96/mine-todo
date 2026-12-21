@@ -143,6 +143,7 @@ func (a *App) PrepareAndInstallUpdate() error {
 		return fmt.Errorf("close database before update: %w", storeErr)
 	}
 
+	a.releaseSingleInstance()
 	if err := installFn(currentExe, downloaded, os.Getpid()); err != nil {
 		return err
 	}

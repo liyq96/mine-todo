@@ -33,6 +33,7 @@ type App struct {
 	windowHidden            bool
 	trayAutoStart           bool
 	reminderAutoStart       bool
+	singleInstance          *singleInstanceGuard
 	tray                    trayController
 	reminderStop            chan struct{}
 	reminded                map[string]struct{}
@@ -135,8 +136,19 @@ func (a *App) beforeClose(_ context.Context) bool {
 	return waitForSave
 }
 
+func (a *App) releaseSingleInstance() {
+	a.mu.Lock()
+	guard := a.singleInstance
+	a.singleInstance = nil
+	a.mu.Unlock()
+	if guard != nil {
+		guard.Release()
+	}
+}
+
 func (a *App) shutdown(_ context.Context) {
 	a.stopReminderLoop()
+	a.releaseSingleInstance()
 	a.mu.Lock()
 	tray := a.tray
 	a.tray = nil

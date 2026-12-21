@@ -547,18 +547,6 @@ h3 {
   text-overflow: ellipsis;
 }
 
-.todo-row.is-completed::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 50%;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(160, 165, 175, 0.7), rgba(160, 165, 175, 0.95), rgba(160, 165, 175, 0.7));
-  opacity: 0.95;
-  pointer-events: none;
-}
-
 .todo-row.is-completed .todo-row__content strong,
 .todo-row.is-completed .todo-row__content span {
   color: var(--color-8e8e93);

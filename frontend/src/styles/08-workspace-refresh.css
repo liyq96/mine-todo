@@ -230,15 +230,52 @@ body,
   font-weight: var(--weight-medium);
 }
 
-.group-row__progress {
-  width: 32px;
-  height: 2px;
+.group-row__progress-wrap {
   margin-left: auto;
-  background: var(--fill-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.group-row__progress {
+  width: 52px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--progress-track);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.1);
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
 .group-row__progress > span {
-  background: var(--accent);
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--progress-active);
+  transition: width 220ms ease, background-color 200ms ease;
+}
+
+.group-row__progress-wrap.is-complete .group-row__progress > span {
+  background: var(--progress-complete);
+}
+
+.group-row__percent {
+  min-width: 30px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text-faint);
+}
+
+.group-row__progress-wrap.is-active .group-row__percent {
+  color: var(--progress-active-ink);
+}
+
+.group-row__progress-wrap.is-complete .group-row__percent {
+  color: var(--progress-complete-ink);
 }
 
 .group-row__count {
@@ -276,33 +313,59 @@ body,
 }
 
 .todo-row {
+  min-width: 0;
   min-height: 46px;
   border-bottom: none;
   border-radius: 8px;
-  padding: 0 6px 0 26px;
-  gap: 6px;
+  padding: 0 6px 0 calc(var(--todo-tree-gutter) - 3px);
+  gap: 4px;
+  overflow: hidden;
   transition: background-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
 }
 
-.todo-row::before {
-  content: "";
-  position: absolute;
-  top: 9px;
-  bottom: 9px;
-  left: calc(var(--todo-tree-gutter) + (var(--todo-tree-icon-size) - 3px) / 2);
-  display: block;
-  width: 3px;
-  border-radius: 999px;
-  background: var(--priority-color);
-  opacity: 1;
-  pointer-events: none;
+.todo-progress-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.todo-row__progress {
+  width: 16px;
+  height: 16px;
+}
+
+.todo-progress-ring__track {
+  fill: none;
+  stroke: var(--progress-track);
+  stroke-width: 2.2;
+}
+
+.todo-progress-ring__arc {
+  fill: none;
+  stroke: var(--progress-active);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 10px 10px;
+  transition: stroke-dashoffset 220ms ease, stroke 200ms ease;
+}
+
+.todo-progress-ring.is-complete .todo-progress-ring__track {
+  stroke: var(--progress-track);
+}
+
+.todo-progress-ring.is-complete .todo-progress-ring__arc {
+  stroke: var(--progress-complete);
 }
 
 .todo-row::after,
 .todo-row.is-completed::after {
   content: "";
   position: absolute;
-  left: 58px;
+  top: auto;
+  left: 34px;
   right: 6px;
   bottom: 0;
   display: block;
@@ -386,21 +449,30 @@ body,
 }
 
 .todo-row__main {
-  padding: 6px 2px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 0 6px 2px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
 
 .todo-row__content {
+  min-width: 0;
+  overflow: hidden;
   gap: 2px;
 }
 
 .todo-row__content strong {
+  display: inline-block;
+  max-width: 100%;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .todo-row__content span {
@@ -412,14 +484,16 @@ body,
 .todo-row.is-completed .todo-row__content strong {
   text-decoration: line-through;
   text-decoration-color: var(--color-c7c7cc);
-  text-decoration-thickness: 1px;
+  text-decoration-thickness: 1.2px;
 }
 
 .todo-row__meta {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+  gap: 4px;
   color: var(--text-faint);
 }
 
@@ -429,15 +503,15 @@ body,
 }
 
 .todo-row__badge {
-  min-width: 22px;
-  height: 18px;
+  min-width: 20px;
+  height: 17px;
   border-radius: 999px;
   background: var(--fill);
-  padding: 0 6px;
+  padding: 0 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   color: var(--text-faint);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
