@@ -114,9 +114,10 @@
   width: 220px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--color-ffffff);
-  box-shadow: 0 14px 36px rgba(var(--accent-rgb), 0.16);
+  border-radius: 13px;
+  background: var(--floating-surface-strong);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-popover);
   z-index: 80;
 }
 

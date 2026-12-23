@@ -22,10 +22,10 @@ export function DesktopSettingsModal({ isOpen, value, supported, saving, error, 
     <Modal title={copy.title} open={isOpen} onClose={onClose} contentClassName="desktop-settings">
       <div className="desktop-settings__header">
         <div className="desktop-settings__title">
-          <span className="desktop-settings__icon" aria-hidden="true"><IconAdjustmentsHorizontal size={18} stroke={1.7} /></span>
+          <span className="desktop-settings__icon" aria-hidden="true"><IconAdjustmentsHorizontal size={18} stroke={1.9} /></span>
           <h2>{copy.title}</h2>
         </div>
-        <button type="button" className="desktop-icon-button desktop-settings__close" aria-label={copy.close} title={copy.close} onClick={onClose}><IconX size={16} stroke={1.7} aria-hidden="true" /></button>
+        <button type="button" className="desktop-icon-button desktop-settings__close" aria-label={copy.close} title={copy.close} onClick={onClose}><IconX size={16} stroke={2} aria-hidden="true" /></button>
       </div>
       <div className="desktop-settings__control">
         <div className="desktop-settings__label">
@@ -36,7 +36,7 @@ export function DesktopSettingsModal({ isOpen, value, supported, saving, error, 
         <div className="desktop-settings__range"><span>0% · {copy.opaque}</span><span>80% · {copy.transparent}</span></div>
       </div>
       <div className="desktop-settings__footer">
-        <IconInfoCircle size={14} stroke={1.7} aria-hidden="true" />
+        <IconInfoCircle size={14} stroke={1.9} aria-hidden="true" />
         <p id="desktop-transparency-hint" className="desktop-settings__hint">{supported ? copy.hint : copy.unsupported}</p>
       </div>
       {error ? <div className="desktop-settings__error" role="alert"><span>{error}</span><button type="button" className="desktop-text-button" onClick={onRetry}>{copy.retry}</button></div> : null}

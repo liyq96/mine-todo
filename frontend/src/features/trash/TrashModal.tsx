@@ -67,7 +67,7 @@ export function TrashModal({ isOpen, trash, saving, emptying, emptyError, copy, 
       onClose={() => { if (!emptying) onClose(); }} contentClassName="trash-modal" overlayClassName="modal-backdrop">
       <header className="trash-modal__header">
         <div><h2>{copy.title}</h2><p>{copy.description}</p></div>
-        <button type="button" disabled={emptying} onClick={onClose} aria-label={copy.close} title={copy.close}><IconX size={18} stroke={2} aria-hidden="true" /></button>
+        <button type="button" disabled={emptying} onClick={onClose} aria-label={copy.close} title={copy.close}><IconX size={16} stroke={2} aria-hidden="true" /></button>
       </header>
       <div className="trash-modal__content">
         {isEmptyConfirmOpen ? (

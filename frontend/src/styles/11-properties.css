@@ -122,12 +122,12 @@
   max-height: min(360px, calc(100vh - 24px));
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 13px;
   background: var(--floating-surface-strong);
-  box-shadow: 0 12px 36px rgba(var(--accent-rgb), 0.14);
+  box-shadow: var(--shadow-popover);
   padding: 6px;
   z-index: 80;
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(18px);
 }
 
 .todo-property-menu__label {
@@ -275,8 +275,8 @@
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 18px;
-  background: var(--color-ffffff);
-  box-shadow: 0 24px 80px rgba(var(--accent-rgb), 0.18);
+  background: var(--surface-canvas);
+  box-shadow: var(--shadow-modal);
   padding: 24px;
 }
 

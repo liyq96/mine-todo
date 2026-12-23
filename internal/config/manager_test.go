@@ -80,6 +80,9 @@ func TestDesktopTransparencySurvivesOtherSettingsAndFailedWrites(t *testing.T) {
 	if _, err := manager.UpdateLanguage("en-US"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := manager.UpdateTheme("paper"); err != nil {
+		t.Fatal(err)
+	}
 	candidate, err := manager.PrepareStorageDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +91,8 @@ func TestDesktopTransparencySurvivesOtherSettingsAndFailedWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded, err := NewManager()
-	if err != nil || reloaded.Current().DesktopTransparency != 45 {
-		t.Fatalf("setting lost after language/storage update: %v", err)
+	if err != nil || reloaded.Current().DesktopTransparency != 45 || reloaded.Current().Theme != "paper" {
+		t.Fatalf("setting lost after language/storage update: %+v, err=%v", reloaded.Current(), err)
 	}
 	before := *manager.Current()
 	manager.configFile = t.TempDir()

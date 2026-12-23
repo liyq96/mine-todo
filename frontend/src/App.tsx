@@ -1,9 +1,10 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { flushSync } from 'react-dom';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { messages } from './appMessages';
-import type { Locale, WorkspaceMode } from './appTypes';
+import type { AppTheme, Locale, WorkspaceMode } from './appTypes';
+import { AIAssistantPane } from './features/ai/AIAssistantPane';
 import { DesktopWorkspace } from './features/desktop/DesktopWorkspace';
 import type { DesktopTodoModalDraft } from './features/desktop/DesktopTodoModal';
 import { NoteEditorPane } from './features/notes/NoteEditorPane';
@@ -11,6 +12,9 @@ import { TodoDetailPane } from './features/todos/TodoDetailPane';
 import { TodoSidebar } from './features/todos/TodoSidebar';
 import { AppModals } from './features/workspace/AppModals';
 import type { TrashKind } from './features/workspace/AppModals';
+import { useAIChat } from './hooks/useAIChat';
+import type { AIChatTurn } from './hooks/useAIChat';
+import { useAISettings } from './hooks/useAISettings';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useBusyState } from './hooks/useBusyState';
 import { useCalendarState } from './hooks/useCalendarState';
@@ -25,7 +29,7 @@ import { useTodoScrollSync } from './hooks/useTodoScrollSync';
 import { useTodoWorkspace } from './hooks/useTodoWorkspace';
 import { useTrashActions } from './hooks/useTrashActions';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
-import { formatCreatedAt, formatDueDate, parseDateKey, startOfDay, toDateInputValue } from './lib/date';
+import { dateKey, formatCreatedAt, formatDueDate, parseDateKey, startOfDay, toDateInputValue } from './lib/date';
 import { noteBacklinks, renderInternalNoteLinks } from './lib/productivity';
 import type { WorkspaceSearchResult } from './lib/productivity';
 import { backend } from './lib/wails';
@@ -38,6 +42,7 @@ function App() {
   useLayoutEffect(() => { if (shellRef.current) shellRef.current.inert = isTransitioning; }, [isTransitioning]);
   const [error, setError] = useState('');
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('todos');
+  const [isAIAssistantOpen, setIsAIAssistantOpen] = useState(false);
   const [isDeleteNoteConfirmOpen, setIsDeleteNoteConfirmOpen] = useState(false);
   const [groupPendingDelete, setGroupPendingDelete] = useState<TodoGroup | null>(null);
   const [deleteGroupTodos, setDeleteGroupTodos] = useState(false);
@@ -60,7 +65,7 @@ function App() {
   } | null>(null);
 
   const {
-    config, setConfig, appVersion, appReleaseDate, desktopTransparencySupported, traySupported, saveStatus, flushCurrentTodo,
+    config, setConfig, aiConfig, setAiConfig, appVersion, appReleaseDate, desktopTransparencySupported, traySupported, saveStatus, flushCurrentTodo,
     groups, todos, notes, trash, selectedId, activeGroupId, draft, loading,
     isCreatingTodo, isDeletingTodo, togglingTodoIds, quickTitle, isEditing,
     isDeleteConfirmOpen, selectedTodo, setDraft, setNotes, setTrash, setQuickTitle,
@@ -77,8 +82,13 @@ function App() {
   });
 
   const locale: Locale = config?.language ?? 'zh-CN';
+  const theme: AppTheme = config?.theme === 'paper' ? 'paper' : 'porcelain';
   const copy = messages[locale];
   const errorMessage = error === 'database changed' ? copy.databaseChanged : error;
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   const transparency = useDesktopTransparency({
     savedTransparency: config?.desktopTransparency ?? 0,
@@ -93,6 +103,7 @@ function App() {
       if (!(await prepareWorkspaceChange())) return false;
       clearSubitemEditingState();
       setIsEditing(false);
+      setIsAIAssistantOpen(false);
       setWorkspaceMode('todos');
       setUndoTrash(null);
       return true;
@@ -157,7 +168,7 @@ function App() {
 
   const settings = useSettingsController({
     storageDir: config?.storageDir ?? '',
-    locale, setSaving, setError,
+    locale, theme, setSaving, setError,
     unknownErrorText: copy.unknownError as string,
     existingDatabaseError: copy.targetDatabaseExists,
     beforeChange: () => prepareWorkspaceChange(1),
@@ -198,6 +209,23 @@ function App() {
     afterInstallAttempt: () => setIsTransitioning(false),
     unknownErrorText: copy.unknownError as string,
   });
+
+  const aiSettings = useAISettings({
+    aiConfig,
+    onUpdated: setAiConfig,
+    unknownErrorText: copy.unknownError as string,
+  });
+
+  const aiChat = useAIChat({
+    aiConfig,
+    unknownErrorText: copy.unknownError as string,
+  });
+
+  useEffect(() => {
+    if (!aiConfig.enabled && isAIAssistantOpen) {
+      setIsAIAssistantOpen(false);
+    }
+  }, [aiConfig.enabled, isAIAssistantOpen]);
 
   useCloseGuard({
     prepare: () => prepareWorkspaceChange(),
@@ -253,9 +281,43 @@ function App() {
 
   async function handleWorkspaceModeChange(nextMode: WorkspaceMode) {
     if (!(await flushAllEdits())) return false;
+    setIsAIAssistantOpen(false);
     setWorkspaceMode(nextMode);
     if (nextMode === 'notes') setIsNotePreview(true);
     return true;
+  }
+
+  async function handleOpenAIAssistant() {
+    if (!aiConfig.enabled) return;
+    if (!(await flushAllEdits())) return;
+    clearSubitemEditingState();
+    setIsEditing(false);
+    setWorkspaceMode('todos');
+    setIsAIAssistantOpen(true);
+  }
+
+  async function handleSaveAITurnAsNote(turn: AIChatTurn) {
+    if (!turn.content.trim()) return;
+    try {
+      setSaving(true);
+      const todayKey = dateKey(new Date());
+      const created = await backend.createNote({
+        title: copy.aiAssistant.savedNoteTitle(todayKey),
+        contentMarkdown: turn.content,
+        tags: ['AI'],
+        todoIds: [],
+        isPinned: false,
+        isFavorite: false,
+        isArchived: false,
+      });
+      setNotes((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+      aiChat.markSavedNote(turn.id, created.id);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.unknownError as string);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function exitEditMode() {
@@ -268,12 +330,14 @@ function App() {
     if (!(await flushSubitems())) return false;
     if (!(await selectTodo(todo))) return false;
     clearSubitemEditingState();
+    setIsAIAssistantOpen(false);
     return true;
   }
 
   async function handleCreateNewTodo(title = quickTitle, groupID?: string, dueDate = '') {
     if (!(await flushAllEdits())) return;
     clearSubitemEditingState();
+    setIsAIAssistantOpen(false);
     await handleCreateTodo(title, copy.newTodoTitle as string, groupID, dueDate);
   }
 
@@ -571,6 +635,7 @@ function App() {
               noteCountText={copy.noteCount(notes.length)}
               copy={{
                 setting: copy.setting,
+                globalSearch: copy.productivity.globalSearch.title,
                 desktopTitle: copy.desktop.title,
                 desktopDescription: copy.desktop.description,
                 todoTab: copy.workspaceTabs.todos,
@@ -578,6 +643,7 @@ function App() {
                 quickAddPlaceholder: copy.quickAddPlaceholder,
                 calendarEntryTitle: copy.calendarEntryTitle,
                 calendarEntryDescription: copy.calendarEntryDescription,
+                aiAssistantTitle: copy.aiAssistant.title,
                 loading: copy.loading,
                 emptyTodos: copy.emptyTodos,
                 untitledTodo: copy.untitledTodo,
@@ -616,6 +682,8 @@ function App() {
               }}
               quickTitle={quickTitle}
               isCalendarOpen={calendar.isCalendarOpen}
+              aiEnabled={aiConfig.enabled}
+              isAIAssistantOpen={isAIAssistantOpen}
               loading={loading}
               isCreatingTodo={isCreatingTodo}
               togglingTodoIds={togglingTodoIds}
@@ -627,11 +695,13 @@ function App() {
               selectedNoteId={selectedNoteId}
               activeGroupId={activeGroupId}
               onModeChange={handleWorkspaceModeChange}
+              onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
               onOpenSettings={() => settings.openSettings('data')}
               onOpenDesktopMode={() => void desktop.changeMode(true)}
               onQuickTitleChange={setQuickTitle}
               onQuickCreate={() => void handleCreateNewTodo()}
               onOpenCalendarBoard={openCalendarBoard}
+              onOpenAIAssistant={() => void handleOpenAIAssistant()}
               onRegisterTodoRef={registerTodoRef}
               onSelectTodo={handleSelectTodo}
               onSelectNote={(note) => void selectNote(note)}
@@ -647,7 +717,23 @@ function App() {
               onOpenTrash={() => { clearEmptyTrashError(); setIsTrashOpen(true); }}
             />
 
-            {workspaceMode === 'todos' ? (
+            {workspaceMode === 'todos' && isAIAssistantOpen && aiConfig.enabled ? (
+              <AIAssistantPane
+                copy={copy.aiAssistant}
+                aiConfig={aiConfig}
+                todoCount={todos.length}
+                messages={aiChat.messages}
+                selectedProfileId={aiChat.selectedProfileId}
+                isStreaming={aiChat.isStreaming}
+                savingNote={saving}
+                onSelectProfile={aiChat.setSelectedProfileId}
+                onSendMessage={(text) => void aiChat.sendMessage(text)}
+                onStopStreaming={aiChat.stopStreaming}
+                onClearChat={aiChat.clearChat}
+                onOpenSettings={() => settings.openSettings('ai')}
+                onSaveAsNote={handleSaveAITurnAsNote}
+              />
+            ) : workspaceMode === 'todos' ? (
               <TodoDetailPane
                 error={errorMessage}
                 selectedTodo={selectedTodo}
@@ -797,6 +883,7 @@ function App() {
       <AppModals
         copy={copy}
         locale={locale}
+        theme={theme}
         errorMessage={errorMessage}
         saving={saving}
         isDeletingTodo={isDeletingTodo}
@@ -814,6 +901,19 @@ function App() {
           onCancelDownload: updater.cancelDownload,
           onInstall: () => void updater.installUpdate(),
           onOpenReleasePage: updater.openReleasePage,
+        }}
+        aiSettings={{
+          config: aiSettings.config,
+          saving: aiSettings.saving,
+          fetchingModels: aiSettings.fetchingModels,
+          testingConnection: aiSettings.testingConnection,
+          onToggleEnabled: aiSettings.toggleEnabled,
+          onSaveProfile: aiSettings.saveProfile,
+          onDeleteProfile: aiSettings.deleteProfile,
+          onSetActiveProfile: aiSettings.setActiveProfile,
+          onSavePreferences: aiSettings.savePreferences,
+          onFetchModels: aiSettings.fetchModels,
+          onTestConnection: aiSettings.testConnection,
         }}
         desktopTransparencySupported={desktopTransparencySupported}
         isDesktopMode={desktop.isDesktopMode}
@@ -879,6 +979,7 @@ function App() {
           onBrowseStorageDir: () => void settings.handleBrowseStorageDir(),
           onRequestStorageDirChange: settings.handleRequestStorageDirChange,
           onChangeLanguage: (language) => void settings.handleChangeLanguage(language),
+          onChangeTheme: (nextTheme) => void settings.handleChangeTheme(nextTheme),
           onToggleMinimizeToTray: (enabled) => void settings.handleToggleMinimizeToTray(enabled),
           onCloseDirectoryConfirm: () => settings.setIsDirectoryConfirmOpen(false),
           onConfirmStorageDir: (mode) => void settings.handleConfirmStorageDir(mode),

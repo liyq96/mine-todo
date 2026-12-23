@@ -139,12 +139,95 @@ export interface Todo {
   updatedAt: string;
 }
 
+export type AIPresetId = 'deepseek' | 'openai' | 'qwen' | 'zhipu' | 'kimi' | 'ollama' | 'custom';
+
+export interface AIProfile {
+  id: string;
+  name: string;
+  preset: AIPresetId;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  timeoutSeconds: number;
+  maxTokens: number;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+}
+
+export interface AIConfig {
+  enabled: boolean;
+  activeProfileId: string;
+  profiles: AIProfile[];
+  includeSubitems: boolean;
+  includeWorkLogs: boolean;
+  customPrompt: string;
+}
+
+export interface SaveAIProfileInput {
+  id: string;
+  name: string;
+  preset: AIPresetId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  temperature: number;
+  timeoutSeconds: number;
+  maxTokens: number;
+  setAsActive: boolean;
+}
+
+export interface UpdateAIPreferencesInput {
+  includeSubitems: boolean;
+  includeWorkLogs: boolean;
+  customPrompt: string;
+}
+
+export interface AIProbeInput {
+  profileId: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  timeoutSeconds: number;
+}
+
+export interface AITestConnectionResult {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  endpoint: string;
+}
+
+export interface AIChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AIChatInput {
+  requestId: string;
+  profileId: string;
+  messages: AIChatMessage[];
+}
+
+export interface AIChatDeltaEvent {
+  requestId: string;
+  delta: string;
+}
+
+export interface AIChatResponse {
+  content: string;
+  model: string;
+  canceled: boolean;
+}
+
 export interface AppConfig {
   desktopTransparency: number;
   minimizeToTray?: boolean;
   storageDir: string;
   dbPath: string;
   language: 'zh-CN' | 'en-US';
+  theme?: 'porcelain' | 'paper';
 }
 
 export interface BootstrapResponse {
@@ -154,6 +237,7 @@ export interface BootstrapResponse {
   traySupported?: boolean;
   globalHotkey?: string;
   config: AppConfig;
+  ai?: AIConfig;
   groups: TodoGroup[];
   todos: Todo[];
   notes: Note[];

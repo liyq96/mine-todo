@@ -1,4 +1,5 @@
-import type { CalendarView, Locale, SettingsTab } from '../../appTypes';
+import { IconX } from '@tabler/icons-react';
+import type { AppTheme, CalendarView, Locale, SettingsTab } from '../../appTypes';
 import { APP_INFO, messages } from '../../appMessages';
 import type { UpdateStatus } from '../../hooks/useAppUpdater';
 import type { WorkspaceSearchResult } from '../../lib/productivity';
@@ -26,6 +27,7 @@ import type { DesktopTodoModalDraft } from '../desktop/DesktopTodoModal';
 import { ReminderBanner } from '../reminders/ReminderBanner';
 import { GlobalSearchDialog } from '../search/GlobalSearchDialog';
 import { SettingsModal } from '../settings/SettingsModal';
+import type { AISettingsControllerProps } from '../settings/AISettingsSection';
 import { DeleteGroupConfirm } from '../todos/DeleteGroupConfirm';
 import { DeleteTodoConfirm } from '../todos/DeleteTodoConfirm';
 import { TodoWorkLogModal } from '../todos/TodoWorkLogModal';
@@ -38,6 +40,7 @@ type AppCopy = (typeof messages)[Locale];
 type AppModalsProps = {
   copy: AppCopy;
   locale: Locale;
+  theme: AppTheme;
   errorMessage: string;
   saving: boolean;
   isDeletingTodo: boolean;
@@ -56,6 +59,7 @@ type AppModalsProps = {
     onInstall: () => void;
     onOpenReleasePage: () => void;
   };
+  aiSettings: AISettingsControllerProps;
   desktopTransparencySupported: boolean;
   isDesktopMode: boolean;
   desktopTodoModal: {
@@ -115,6 +119,7 @@ type AppModalsProps = {
     onBrowseStorageDir: () => void;
     onRequestStorageDirChange: () => void;
     onChangeLanguage: (language: Locale) => void;
+    onChangeTheme: (theme: AppTheme) => void;
     onToggleMinimizeToTray: (enabled: boolean) => void;
     onCloseDirectoryConfirm: () => void;
     onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
@@ -174,6 +179,7 @@ type AppModalsProps = {
 export function AppModals({
   copy,
   locale,
+  theme,
   errorMessage,
   saving,
   isDeletingTodo,
@@ -182,6 +188,7 @@ export function AppModals({
   appReleaseDate,
   traySupported,
   updater,
+  aiSettings,
   desktopTransparencySupported,
   isDesktopMode,
   desktopTodoModal,
@@ -371,6 +378,9 @@ export function AppModals({
           languageTitle: copy.languageTitle,
           languageDescription: copy.languageDescription,
           languageLabel: copy.languageLabel,
+          themeTitle: copy.themeTitle,
+          themeDescription: copy.themeDescription,
+          themeOptions: copy.themeOptions,
           shortcutsTitle: copy.shortcutsTitle,
           shortcutsDescription: copy.shortcutsDescription,
           shortcutGroups: copy.shortcutGroups,
@@ -380,6 +390,7 @@ export function AppModals({
           version: copy.version,
           releaseDate: copy.releaseDate,
           update: copy.update,
+          ai: copy.aiSettings,
           loading: copy.loading,
           switchDirectoryTitle: copy.switchDirectoryTitle,
           switchDirectoryDescription: copy.switchDirectoryDescription,
@@ -390,6 +401,7 @@ export function AppModals({
           languageOptions: copy.languageOptions,
         }}
         locale={locale}
+        theme={theme}
         settingsTab={settings.tab}
         config={config}
         traySupported={traySupported}
@@ -402,11 +414,13 @@ export function AppModals({
           releaseDate: appReleaseDate || APP_INFO.releaseDate,
         }}
         updater={updater}
+        ai={aiSettings}
         onClose={settings.onClose}
         onTabChange={settings.onTabChange}
         onBrowseStorageDir={settings.onBrowseStorageDir}
         onRequestStorageDirChange={settings.onRequestStorageDirChange}
         onChangeLanguage={settings.onChangeLanguage}
+        onChangeTheme={settings.onChangeTheme}
         onToggleMinimizeToTray={settings.onToggleMinimizeToTray}
         onCloseDirectoryConfirm={settings.onCloseDirectoryConfirm}
         onConfirmStorageDir={settings.onConfirmStorageDir}
@@ -483,7 +497,7 @@ export function AppModals({
         <div className="undo-toast" role="status">
           <span>{copy.productivity.movedToTrash}</span>
           <button type="button" disabled={saving} onClick={() => onRestoreTrash(undoTrash.kind, undoTrash.id)}>{copy.productivity.undo}</button>
-          <button type="button" onClick={onDismissUndo} aria-label={copy.close}>×</button>
+          <button type="button" onClick={onDismissUndo} aria-label={copy.close}><IconX size={14} stroke={2} aria-hidden="true" /></button>
         </div>
       ) : null}
 

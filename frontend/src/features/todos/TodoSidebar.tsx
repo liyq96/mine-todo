@@ -12,7 +12,9 @@ import {
   IconNote,
   IconPencil,
   IconPlus,
+  IconSearch,
   IconSettings,
+  IconSparkles,
   IconStarFilled,
   IconTrash,
 } from '@tabler/icons-react';
@@ -35,6 +37,7 @@ type DropTarget =
 
 type SidebarCopy = {
   setting: string;
+  globalSearch: string;
   desktopTitle: string;
   desktopDescription: string;
   todoTab: string;
@@ -42,6 +45,7 @@ type SidebarCopy = {
   quickAddPlaceholder: string;
   calendarEntryTitle: string;
   calendarEntryDescription: string;
+  aiAssistantTitle: string;
   loading: string;
   emptyTodos: string;
   untitledTodo: string;
@@ -87,6 +91,8 @@ type TodoSidebarProps = {
   copy: SidebarCopy;
   quickTitle: string;
   isCalendarOpen: boolean;
+  aiEnabled: boolean;
+  isAIAssistantOpen: boolean;
   loading: boolean;
   isCreatingTodo: boolean;
   togglingTodoIds: string[];
@@ -98,11 +104,13 @@ type TodoSidebarProps = {
   selectedNoteId: string | null;
   activeGroupId: string | null;
   onModeChange: (mode: WorkspaceMode) => void;
+  onOpenGlobalSearch: () => void;
   onOpenSettings: () => void;
   onOpenDesktopMode: () => void;
   onQuickTitleChange: (value: string) => void;
   onQuickCreate: () => void;
   onOpenCalendarBoard: () => void;
+  onOpenAIAssistant: () => void;
   onRegisterTodoRef: (id: string, node: HTMLButtonElement | null) => void;
   onSelectTodo: (todo: Todo) => void;
   onSelectNote: (note: Note) => void;
@@ -137,6 +145,8 @@ export function TodoSidebar({
   copy,
   quickTitle,
   isCalendarOpen,
+  aiEnabled,
+  isAIAssistantOpen,
   loading,
   isCreatingTodo,
   togglingTodoIds,
@@ -148,11 +158,13 @@ export function TodoSidebar({
   selectedNoteId,
   activeGroupId,
   onModeChange,
+  onOpenGlobalSearch,
   onOpenSettings,
   onOpenDesktopMode,
   onQuickTitleChange,
   onQuickCreate,
   onOpenCalendarBoard,
+  onOpenAIAssistant,
   onRegisterTodoRef,
   onSelectTodo,
   onSelectNote,
@@ -342,13 +354,21 @@ export function TodoSidebar({
   return (
     <aside ref={sidebarRef} className="sidebar">
       <div className="sidebar__topbar">
-        <span className="sidebar__mark" aria-hidden="true" />
-        <div className="sidebar__meta">
-          {mode === 'todos' ? <><span>{remainingCountText}</span><span>{totalCountText}</span></> : <span>{noteCountText}</span>}
+        <div className="sidebar__brand">
+          <span className="sidebar__mark" aria-hidden="true" />
+          <span className="sidebar__brand-name">Mine ToDo</span>
+          <div className="sidebar__meta">
+            {mode === 'todos' ? <><span>{remainingCountText}</span><span>{totalCountText}</span></> : <span>{noteCountText}</span>}
+          </div>
         </div>
-        <button type="button" className="topbar-icon-link" onClick={onOpenSettings} title={copy.setting} aria-label={copy.setting}>
-          <IconSettings size={17} stroke={2} />
-        </button>
+        <div className="sidebar__topbar-actions">
+          <button type="button" className="topbar-icon-link" onClick={onOpenGlobalSearch} title={copy.globalSearch} aria-label={copy.globalSearch}>
+            <IconSearch size={16} stroke={2} />
+          </button>
+          <button type="button" className="topbar-icon-link" onClick={onOpenSettings} title={copy.setting} aria-label={copy.setting}>
+            <IconSettings size={16} stroke={2} />
+          </button>
+        </div>
       </div>
 
       <nav className="workspace-switch" aria-label={`${copy.todoTab} / ${copy.noteTab}`}>
@@ -371,17 +391,31 @@ export function TodoSidebar({
             <kbd className="quick-entry__key" aria-hidden="true">↵</kbd>
           </div>
 
-          <div className="sidebar-calendar-entries">
-            <button type="button" className={`calendar-entry ${isCalendarOpen ? 'is-active' : ''}`} onClick={onOpenCalendarBoard}>
-              <span className="calendar-entry__icon" aria-hidden="true"><IconCalendarMonth size={18} stroke={2} /></span>
-              <span className="calendar-entry__copy"><strong>{copy.calendarEntryTitle}</strong><span>{copy.calendarEntryDescription}</span></span>
-              <IconChevronRight className="calendar-entry__chevron" size={16} stroke={2} aria-hidden="true" />
+          <div className="sidebar-calendar-entries sidebar-quick-list">
+            <button type="button" className={`sidebar-quick-item ${isCalendarOpen ? 'is-active' : ''}`} onClick={onOpenCalendarBoard}>
+              <span className="sidebar-quick-item__icon" aria-hidden="true"><IconCalendarMonth size={15} stroke={1.9} /></span>
+              <span className="sidebar-quick-item__label">{copy.calendarEntryTitle}</span>
+              <span className="sr-only"> {copy.calendarEntryDescription}</span>
             </button>
 
-            <button type="button" className="calendar-entry desktop-entry" onClick={onOpenDesktopMode} disabled={loading || saving}>
-              <span className="calendar-entry__icon" aria-hidden="true"><IconLayoutSidebarRightCollapse size={18} stroke={2} /></span>
-              <span className="calendar-entry__copy"><strong>{copy.desktopTitle}</strong><span className="sr-only">{copy.desktopDescription}</span></span>
+            <button type="button" className="sidebar-quick-item desktop-entry" onClick={onOpenDesktopMode} disabled={loading || saving}>
+              <span className="sidebar-quick-item__icon" aria-hidden="true"><IconLayoutSidebarRightCollapse size={15} stroke={1.9} /></span>
+              <span className="sidebar-quick-item__label">{copy.desktopTitle}</span>
+              <span className="sr-only"> {copy.desktopDescription}</span>
             </button>
+
+            {aiEnabled ? (
+              <button
+                type="button"
+                className={`sidebar-quick-item sidebar-quick-item--ai ${isAIAssistantOpen ? 'is-active' : ''}`}
+                aria-current={isAIAssistantOpen ? 'page' : undefined}
+                onClick={onOpenAIAssistant}
+              >
+                <span className="sidebar-quick-item__icon" aria-hidden="true"><IconSparkles size={15} stroke={1.9} /></span>
+                <span className="sidebar-quick-item__label">{copy.aiAssistantTitle}</span>
+                {isAIAssistantOpen ? <span className="sidebar-quick-item__dot" aria-hidden="true" /> : null}
+              </button>
+            ) : null}
           </div>
 
           <div className="group-panel">
@@ -555,7 +589,7 @@ export function TodoSidebar({
                             handleTodoDrop(group.id, todo.id, position);
                           }}
                           onDragEnd={clearDragState}
-                          className={`todo-row ${selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''} ${isTodoDragging ? 'is-dragging' : ''} ${todoDropClass}`}
+                          className={`todo-row ${!isAIAssistantOpen && selectedId === todo.id ? 'is-active' : ''} ${todo.isCompleted ? 'is-completed' : ''} ${isTodoDragging ? 'is-dragging' : ''} ${todoDropClass}`}
                         >
                           <button type="button" className={`check-circle ${todo.isCompleted ? 'is-completed' : ''}`} disabled={togglingTodoIds.includes(todo.id)} aria-busy={togglingTodoIds.includes(todo.id)} onClick={() => onToggleCompleted(todo)} aria-label={todo.title} aria-pressed={todo.isCompleted}>
                             {todo.isCompleted ? <IconCheck size={9} stroke={2.8} /> : null}

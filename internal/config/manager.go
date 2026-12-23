@@ -18,6 +18,7 @@ type AppConfig struct {
 	StorageDir          string `json:"storageDir"`
 	DBPath              string `json:"dbPath"`
 	Language            string `json:"language"`
+	Theme               string `json:"theme"`
 	DesktopTransparency int    `json:"desktopTransparency"`
 	MinimizeToTray      bool   `json:"minimizeToTray"`
 }
@@ -25,6 +26,17 @@ type AppConfig struct {
 type Manager struct {
 	configFile string
 	current    *AppConfig
+	ai         persistedAIConfig
+}
+
+type persistedConfig struct {
+	StorageDir          string             `json:"storageDir"`
+	DBPath              string             `json:"dbPath"`
+	Language            string             `json:"language"`
+	Theme               string             `json:"theme"`
+	DesktopTransparency int                `json:"desktopTransparency"`
+	MinimizeToTray      bool               `json:"minimizeToTray"`
+	AI                  *persistedAIConfig `json:"ai,omitempty"`
 }
 
 func NewManager() (*Manager, error) {
@@ -42,11 +54,12 @@ func NewManager() (*Manager, error) {
 		configFile: filepath.Join(configDir, configFileName),
 	}
 
-	cfg, err := manager.loadOrCreate()
+	cfg, aiCfg, err := manager.loadOrCreate()
 	if err != nil {
 		return nil, err
 	}
 	manager.current = cfg
+	manager.ai = aiCfg
 
 	return manager, nil
 }
@@ -68,6 +81,7 @@ func (m *Manager) PrepareStorageDir(storageDir string) (*AppConfig, error) {
 		StorageDir:          storageDir,
 		DBPath:              filepath.Join(storageDir, "todo.db"),
 		Language:            normalizeLanguage(m.current.Language),
+		Theme:               normalizeTheme(m.current.Theme),
 		DesktopTransparency: m.current.DesktopTransparency,
 		MinimizeToTray:      m.current.MinimizeToTray,
 	}
@@ -100,6 +114,18 @@ func (m *Manager) UpdateLanguage(language string) (*AppConfig, error) {
 	return m.Current(), nil
 }
 
+func (m *Manager) UpdateTheme(theme string) (*AppConfig, error) {
+	cfg := m.Current()
+	cfg.Theme = normalizeTheme(theme)
+
+	if err := m.persist(cfg); err != nil {
+		return nil, err
+	}
+
+	m.current = cfg
+	return m.Current(), nil
+}
+
 func (m *Manager) UpdateDesktopTransparency(value int) error {
 	if value < 0 || value > 80 {
 		return fmt.Errorf("desktop transparency must be between 0 and 80")
@@ -123,18 +149,20 @@ func (m *Manager) UpdateMinimizeToTray(enabled bool) (*AppConfig, error) {
 	return m.Current(), nil
 }
 
-func (m *Manager) loadOrCreate() (*AppConfig, error) {
+func (m *Manager) loadOrCreate() (*AppConfig, persistedAIConfig, error) {
 	content, err := os.ReadFile(m.configFile)
 	if err == nil {
 		var raw struct {
-			StorageDir          string `json:"storageDir"`
-			DBPath              string `json:"dbPath"`
-			Language            string `json:"language"`
-			DesktopTransparency int    `json:"desktopTransparency"`
-			MinimizeToTray      *bool  `json:"minimizeToTray"`
+			StorageDir          string             `json:"storageDir"`
+			DBPath              string             `json:"dbPath"`
+			Language            string             `json:"language"`
+			Theme               string             `json:"theme"`
+			DesktopTransparency int                `json:"desktopTransparency"`
+			MinimizeToTray      *bool              `json:"minimizeToTray"`
+			AI                  *persistedAIConfig `json:"ai"`
 		}
 		if err := json.Unmarshal(content, &raw); err != nil {
-			return nil, fmt.Errorf("parse config: %w", err)
+			return nil, persistedAIConfig{}, fmt.Errorf("parse config: %w", err)
 		}
 		minimizeToTray := defaultMinimizeToTray()
 		if raw.MinimizeToTray != nil {
@@ -144,22 +172,23 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 			StorageDir:          raw.StorageDir,
 			DBPath:              raw.DBPath,
 			Language:            normalizeLanguage(raw.Language),
+			Theme:               normalizeTheme(raw.Theme),
 			DesktopTransparency: max(0, min(80, raw.DesktopTransparency)),
 			MinimizeToTray:      minimizeToTray,
 		}
 		if err := ensureStorageDir(cfg.StorageDir); err != nil {
-			return nil, err
+			return nil, persistedAIConfig{}, err
 		}
-		return &cfg, nil
+		return &cfg, normalizePersistedAIConfig(raw.AI), nil
 	}
 
 	if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read config: %w", err)
+		return nil, persistedAIConfig{}, fmt.Errorf("read config: %w", err)
 	}
 
 	baseDir, err := os.UserConfigDir()
 	if err != nil {
-		return nil, fmt.Errorf("resolve user config dir: %w", err)
+		return nil, persistedAIConfig{}, fmt.Errorf("resolve user config dir: %w", err)
 	}
 
 	defaultStorageDir := filepath.Join(baseDir, configDirName, "data")
@@ -167,16 +196,18 @@ func (m *Manager) loadOrCreate() (*AppConfig, error) {
 		StorageDir:     defaultStorageDir,
 		DBPath:         filepath.Join(defaultStorageDir, "todo.db"),
 		Language:       defaultLanguage(),
+		Theme:          defaultTheme(),
 		MinimizeToTray: defaultMinimizeToTray(),
 	}
+	aiCfg := defaultPersistedAIConfig()
 	if err := ensureStorageDir(cfg.StorageDir); err != nil {
-		return nil, err
+		return nil, persistedAIConfig{}, err
 	}
-	if err := m.persist(cfg); err != nil {
-		return nil, err
+	if err := m.persistAll(cfg, aiCfg); err != nil {
+		return nil, persistedAIConfig{}, err
 	}
 
-	return cfg, nil
+	return cfg, aiCfg, nil
 }
 
 func defaultMinimizeToTray() bool {
@@ -184,7 +215,21 @@ func defaultMinimizeToTray() bool {
 }
 
 func (m *Manager) persist(cfg *AppConfig) error {
-	content, err := json.MarshalIndent(cfg, "", "  ")
+	return m.persistAll(cfg, m.ai)
+}
+
+func (m *Manager) persistAll(cfg *AppConfig, aiCfg persistedAIConfig) error {
+	aiCopy := clonePersistedAIConfig(aiCfg)
+	disk := persistedConfig{
+		StorageDir:          cfg.StorageDir,
+		DBPath:              cfg.DBPath,
+		Language:            cfg.Language,
+		Theme:               normalizeTheme(cfg.Theme),
+		DesktopTransparency: cfg.DesktopTransparency,
+		MinimizeToTray:      cfg.MinimizeToTray,
+		AI:                  &aiCopy,
+	}
+	content, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
@@ -193,7 +238,7 @@ func (m *Manager) persist(cfg *AppConfig) error {
 		return fmt.Errorf("create temporary config: %w", err)
 	}
 	defer os.Remove(temporary.Name())
-	if err := temporary.Chmod(0o644); err != nil {
+	if err := temporary.Chmod(0o600); err != nil {
 		_ = temporary.Close()
 		return fmt.Errorf("set config permissions: %w", err)
 	}
@@ -236,5 +281,18 @@ func normalizeLanguage(language string) string {
 		return "zh-CN"
 	default:
 		return defaultLanguage()
+	}
+}
+
+func defaultTheme() string {
+	return "porcelain"
+}
+
+func normalizeTheme(theme string) string {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "paper":
+		return "paper"
+	default:
+		return defaultTheme()
 	}
 }

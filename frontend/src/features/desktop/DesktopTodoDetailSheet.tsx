@@ -259,7 +259,7 @@ export function DesktopTodoDetailSheet({
             title={copy.close}
             onClick={onClose}
           >
-            <IconX size={15} aria-hidden="true" />
+            <IconX size={16} stroke={2} aria-hidden="true" />
           </button>
         </div>
       </header>

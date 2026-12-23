@@ -1,4 +1,10 @@
 import type {
+  AIChatDeltaEvent,
+  AIChatInput,
+  AIChatResponse,
+  AIConfig,
+  AIProbeInput,
+  AITestConnectionResult,
   BootstrapResponse,
   CreateTodoWorkLogInput,
   DeleteTodoWorkLogInput,
@@ -9,10 +15,12 @@ import type {
   NoteDraft,
   NoteUpdateInput,
   ReminderEvent,
+  SaveAIProfileInput,
   Todo,
   TodoDraft,
   TodoGroup,
   TodoUpdateInput,
+  UpdateAIPreferencesInput,
   UpdateCheckResult,
   UpdateProgress,
   UpdateTodoWorkLogInput,
@@ -71,6 +79,7 @@ declare global {
           DeleteTodoWorkLog?: (payload: DeleteTodoWorkLogInput) => Promise<Todo>;
           UpdateStorageDirectory: (path: string, copyData: boolean) => Promise<BootstrapResponse>;
           UpdateLanguage: (language: string) => Promise<BootstrapResponse>;
+          UpdateTheme?: (theme: string) => Promise<BootstrapResponse>;
           UpdateMinimizeToTray?: (enabled: boolean) => Promise<BootstrapResponse>;
           SelectStorageDirectory: () => Promise<string>;
           CheckForUpdate?: () => Promise<UpdateCheckResult>;
@@ -78,6 +87,16 @@ declare global {
           CancelUpdateDownload?: () => Promise<void>;
           PrepareAndInstallUpdate?: () => Promise<void>;
           OpenReleaseURL?: (url: string) => Promise<void>;
+          GetAIConfig?: () => Promise<AIConfig>;
+          SetAIEnabled?: (enabled: boolean) => Promise<AIConfig>;
+          UpdateAIPreferences?: (payload: UpdateAIPreferencesInput) => Promise<AIConfig>;
+          SaveAIProfile?: (payload: SaveAIProfileInput) => Promise<AIConfig>;
+          DeleteAIProfile?: (profileId: string) => Promise<AIConfig>;
+          SetActiveAIProfile?: (profileId: string) => Promise<AIConfig>;
+          FetchAIModels?: (payload: AIProbeInput) => Promise<string[]>;
+          TestAIConnection?: (payload: AIProbeInput) => Promise<AITestConnectionResult>;
+          SendAIChatMessage?: (payload: AIChatInput) => Promise<AIChatResponse>;
+          CancelAIChat?: (requestId: string) => Promise<void>;
         };
       };
     };
@@ -117,6 +136,14 @@ export const backend = {
     return window.runtime.EventsOnMultiple('app:update-progress', (payload) => {
       if (payload && typeof payload === 'object') {
         callback(payload as UpdateProgress);
+      }
+    }, -1);
+  },
+  onAIChatDelta: (callback: (event: AIChatDeltaEvent) => void) => {
+    if (!window.runtime?.EventsOnMultiple) return () => {};
+    return window.runtime.EventsOnMultiple('app:ai-chat-delta', (payload) => {
+      if (payload && typeof payload === 'object') {
+        callback(payload as AIChatDeltaEvent);
       }
     }, -1);
   },
@@ -178,6 +205,7 @@ export const backend = {
   },
   updateStorageDirectory: (path: string, copyData: boolean) => appBinding().UpdateStorageDirectory(path, copyData),
   updateLanguage: (language: string) => appBinding().UpdateLanguage(language),
+  updateTheme: (theme: string) => appBinding().UpdateTheme?.(theme) ?? appBinding().GetBootstrap(),
   updateMinimizeToTray: (enabled: boolean) => appBinding().UpdateMinimizeToTray?.(enabled) ?? appBinding().GetBootstrap(),
   selectStorageDirectory: () => appBinding().SelectStorageDirectory(),
   checkForUpdate: () => {
@@ -197,4 +225,50 @@ export const backend = {
     return Promise.reject(new Error('update install unavailable'));
   },
   openReleaseURL: (url: string) => appBinding().OpenReleaseURL?.(url) ?? Promise.resolve(),
+  getAIConfig: () => {
+    const binding = appBinding();
+    if (binding.GetAIConfig) return binding.GetAIConfig();
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  setAIEnabled: (enabled: boolean) => {
+    const binding = appBinding();
+    if (binding.SetAIEnabled) return binding.SetAIEnabled(enabled);
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  updateAIPreferences: (payload: UpdateAIPreferencesInput) => {
+    const binding = appBinding();
+    if (binding.UpdateAIPreferences) return binding.UpdateAIPreferences(payload);
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  saveAIProfile: (payload: SaveAIProfileInput) => {
+    const binding = appBinding();
+    if (binding.SaveAIProfile) return binding.SaveAIProfile(payload);
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  deleteAIProfile: (profileId: string) => {
+    const binding = appBinding();
+    if (binding.DeleteAIProfile) return binding.DeleteAIProfile(profileId);
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  setActiveAIProfile: (profileId: string) => {
+    const binding = appBinding();
+    if (binding.SetActiveAIProfile) return binding.SetActiveAIProfile(profileId);
+    return Promise.reject(new Error('ai settings unavailable'));
+  },
+  fetchAIModels: (payload: AIProbeInput) => {
+    const binding = appBinding();
+    if (binding.FetchAIModels) return binding.FetchAIModels(payload);
+    return Promise.reject(new Error('ai model fetch unavailable'));
+  },
+  testAIConnection: (payload: AIProbeInput) => {
+    const binding = appBinding();
+    if (binding.TestAIConnection) return binding.TestAIConnection(payload);
+    return Promise.reject(new Error('ai connection test unavailable'));
+  },
+  sendAIChatMessage: (payload: AIChatInput) => {
+    const binding = appBinding();
+    if (binding.SendAIChatMessage) return binding.SendAIChatMessage(payload);
+    return Promise.reject(new Error('ai chat unavailable'));
+  },
+  cancelAIChat: (requestId: string) => window.go?.main?.App?.CancelAIChat?.(requestId) ?? Promise.resolve(),
 };

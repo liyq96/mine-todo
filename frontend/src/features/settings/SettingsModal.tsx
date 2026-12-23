@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { IconFolderOpen, IconX } from '@tabler/icons-react';
+import { IconCheck, IconFolderOpen, IconX } from '@tabler/icons-react';
 import { RadioOptions } from '../_primitives/RadioOptions';
 import { Modal } from '../_primitives/Modal';
-import type { Locale, SettingsTab } from '../../appTypes';
+import type { AppTheme, Locale, SettingsTab } from '../../appTypes';
 import type { UpdateStatus } from '../../hooks/useAppUpdater';
 import type { AppConfig, UpdateCheckResult, UpdateProgress } from '../../types';
 import { AboutUpdateSection } from './AboutUpdateSection';
 import type { UpdateCopy } from './AboutUpdateSection';
+import { AISettingsSection } from './AISettingsSection';
+import type { AISettingsControllerProps, AISettingsCopy } from './AISettingsSection';
 
 type SettingsCopy = {
   settingsTitle: string;
@@ -27,6 +29,9 @@ type SettingsCopy = {
   languageTitle: string;
   languageDescription: string;
   languageLabel: string;
+  themeTitle: string;
+  themeDescription: string;
+  themeOptions: Record<AppTheme, { label: string; hint: string }>;
   shortcutsTitle: string;
   shortcutsDescription: string;
   shortcutGroups: Array<{
@@ -39,6 +44,7 @@ type SettingsCopy = {
   version: string;
   releaseDate: string;
   update: UpdateCopy;
+  ai: AISettingsCopy;
   loading: string;
   switchDirectoryTitle: string;
   switchDirectoryDescription: string;
@@ -60,6 +66,7 @@ type SettingsModalProps = {
   isOpen: boolean;
   copy: SettingsCopy;
   locale: Locale;
+  theme: AppTheme;
   settingsTab: SettingsTab;
   config: AppConfig | null;
   traySupported: boolean;
@@ -78,11 +85,13 @@ type SettingsModalProps = {
     onInstall: () => void;
     onOpenReleasePage: () => void;
   };
+  ai: AISettingsControllerProps;
   onClose: () => void;
   onTabChange: (tab: SettingsTab) => void;
   onBrowseStorageDir: () => void;
   onRequestStorageDirChange: () => void;
   onChangeLanguage: (language: Locale) => void;
+  onChangeTheme: (theme: AppTheme) => void;
   onToggleMinimizeToTray: (enabled: boolean) => void;
   onCloseDirectoryConfirm: () => void;
   onConfirmStorageDir: (mode: 'copy' | 'fresh') => void;
@@ -98,6 +107,7 @@ export function SettingsModal({
   isOpen,
   copy,
   locale,
+  theme,
   settingsTab,
   config,
   traySupported,
@@ -106,11 +116,13 @@ export function SettingsModal({
   isDirectoryConfirmOpen,
   appInfo,
   updater,
+  ai,
   onClose,
   onTabChange,
   onBrowseStorageDir,
   onRequestStorageDirChange,
   onChangeLanguage,
+  onChangeTheme,
   onToggleMinimizeToTray,
   onCloseDirectoryConfirm,
   onConfirmStorageDir,
@@ -121,6 +133,7 @@ export function SettingsModal({
       if (traySupported) {
         items.push({ id: 'basic', label: copy.generalBasicSection });
       }
+      items.push({ id: 'theme', label: copy.themeTitle });
       items.push({ id: 'language', label: copy.languageTitle });
       return items;
     }
@@ -136,6 +149,7 @@ export function SettingsModal({
     copy.generalDataSection,
     copy.languageTitle,
     copy.shortcutGroups,
+    copy.themeTitle,
     settingsTab,
     traySupported,
   ]);
@@ -170,7 +184,7 @@ export function SettingsModal({
       </div>
 
       <div className="settings-tabs">
-        {(['data', 'shortcuts', 'about'] as SettingsTab[]).map((tab) => (
+        {(['data', 'ai', 'shortcuts', 'about'] as SettingsTab[]).map((tab) => (
           <button
             key={tab}
             type="button"
@@ -182,6 +196,9 @@ export function SettingsModal({
         ))}
       </div>
 
+      {settingsTab === 'ai' ? (
+        <AISettingsSection copy={copy.ai} ai={ai} />
+      ) : (
       <div className={`settings-layout${sections.length === 0 ? ' settings-layout--single' : ''}`}>
         {sections.length > 0 ? (
           <nav className="settings-subnav" aria-label={copy.tabs[settingsTab]}>
@@ -278,6 +295,70 @@ export function SettingsModal({
             </section>
           ) : null}
 
+          {settingsTab === 'data' && activeSectionId === 'theme' ? (
+            <section className="settings-pane">
+              <div className="settings-pane__header">
+                <h3>{copy.themeTitle}</h3>
+                <p>{copy.themeDescription}</p>
+              </div>
+              <div className="theme-options" role="radiogroup" aria-label={copy.themeTitle}>
+                {(['porcelain', 'paper'] as AppTheme[]).map((item) => {
+                  const active = theme === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={saving}
+                      className={`theme-card${active ? ' is-active' : ''}`}
+                      onClick={() => onChangeTheme(item)}
+                    >
+                      <div className={`theme-card__preview theme-card__preview--${item}`} aria-hidden="true">
+                        <div className="theme-card__preview-nav">
+                          <span className="theme-card__preview-bar theme-card__preview-bar--accent" />
+                          <span className="theme-card__preview-bar" />
+                          <span className="theme-card__preview-bar" />
+                        </div>
+                        <div className="theme-card__preview-canvas">
+                          <span className="theme-card__preview-line theme-card__preview-line--title" />
+                          <span className="theme-card__preview-line" />
+                          <span className="theme-card__preview-line theme-card__preview-line--short" />
+                        </div>
+                      </div>
+                      <div className="theme-card__head">
+                        <strong>{copy.themeOptions[item].label}</strong>
+                        {active ? (
+                          <span className="theme-card__check" aria-hidden="true">
+                            <IconCheck size={12} stroke={2.6} />
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="theme-card__desc">{copy.themeOptions[item].hint}</span>
+                      <div className="theme-card__swatches" aria-hidden="true">
+                        {item === 'porcelain' ? (
+                          <>
+                            <span className="theme-card__swatch theme-card__swatch--porcelain-bg" />
+                            <span className="theme-card__swatch theme-card__swatch--porcelain-canvas" />
+                            <span className="theme-card__swatch theme-card__swatch--porcelain-accent" />
+                            <span className="theme-card__swatch theme-card__swatch--porcelain-green" />
+                          </>
+                        ) : (
+                          <>
+                            <span className="theme-card__swatch theme-card__swatch--paper-bg" />
+                            <span className="theme-card__swatch theme-card__swatch--paper-canvas" />
+                            <span className="theme-card__swatch theme-card__swatch--paper-accent" />
+                            <span className="theme-card__swatch theme-card__swatch--paper-red" />
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
           {settingsTab === 'data' && activeSectionId === 'language' ? (
             <section className="settings-pane">
               <div className="settings-pane__header">
@@ -349,6 +430,7 @@ export function SettingsModal({
           ) : null}
         </div>
       </div>
+      )}
 
       {isDirectoryConfirmOpen ? (
         <div className="settings-confirm-overlay">

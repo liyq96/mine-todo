@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { readError } from '../lib/todos';
 import { backend } from '../lib/wails';
-import type { DirectorySwitchMode, Locale, SettingsTab } from '../appTypes';
+import type { AppTheme, DirectorySwitchMode, Locale, SettingsTab } from '../appTypes';
 import type { BootstrapResponse } from '../types';
 
 type UseSettingsControllerArgs = {
   storageDir: string;
   locale: Locale;
+  theme: AppTheme;
   setSaving: (value: boolean) => void;
   setError: (value: string) => void;
   unknownErrorText: string;
@@ -19,6 +20,7 @@ type UseSettingsControllerArgs = {
 export function useSettingsController({
   storageDir,
   locale,
+  theme,
   setSaving,
   setError,
   unknownErrorText,
@@ -106,6 +108,25 @@ export function useSettingsController({
     }
   }
 
+  async function handleChangeTheme(nextTheme: AppTheme) {
+    if (nextTheme === theme) {
+      return;
+    }
+
+    try {
+      setSaving(true);
+      if (!(await beforeChange())) return;
+      const data = await backend.updateTheme(nextTheme);
+      applyBootstrap(data);
+      setError('');
+    } catch (err) {
+      setError(readError(err, unknownErrorText));
+    } finally {
+      afterChange();
+      setSaving(false);
+    }
+  }
+
   async function handleToggleMinimizeToTray(enabled: boolean) {
     try {
       setSaving(true);
@@ -136,6 +157,7 @@ export function useSettingsController({
     handleConfirmStorageDir,
     handleBrowseStorageDir,
     handleChangeLanguage,
+    handleChangeTheme,
     handleToggleMinimizeToTray,
   };
 }

@@ -136,7 +136,7 @@ function TodoScheduleDialog({ draft, copy, onClose, onDraftChange }: Pick<TodoPr
     <CommandDialog open title={copy.scheduleLabel} contentClassName="todo-schedule-dialog" overlayClassName="modal-backdrop todo-schedule-backdrop" onClose={onClose}>
       <header className="todo-schedule-dialog__header">
         <div><h2>{copy.scheduleLabel}</h2><p>{copy.scheduleDescription}</p></div>
-        <button type="button" className="todo-schedule-dialog__close" aria-label={copy.close} onClick={onClose}><IconX size={18} aria-hidden="true" /></button>
+        <button type="button" className="todo-schedule-dialog__close" aria-label={copy.close} onClick={onClose}><IconX size={16} stroke={2} aria-hidden="true" /></button>
       </header>
       <form onSubmit={(event) => { event.preventDefault(); handleApply(); }}>
         <div className="todo-schedule-dialog__fields">

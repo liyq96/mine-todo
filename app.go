@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"mine-todo/internal/ai"
 	"mine-todo/internal/config"
 	"mine-todo/internal/store"
 	"mine-todo/internal/updater"
@@ -49,6 +50,8 @@ type App struct {
 	openMarkdownDialog      func(context.Context, runtime.OpenDialogOptions) (string, error)
 	saveMarkdownDialog      func(context.Context, runtime.SaveDialogOptions) (string, error)
 	updaterClient           *updater.Client
+	aiClient                *ai.Client
+	aiChatCancels           map[string]context.CancelFunc
 	latestUpdate            *updater.CheckResult
 	downloadedUpdatePath    string
 	updateCancel            context.CancelFunc
@@ -68,6 +71,7 @@ type BootstrapResponse struct {
 	TraySupported                bool             `json:"traySupported"`
 	GlobalHotkey                 string           `json:"globalHotkey"`
 	Config                       config.AppConfig `json:"config"`
+	AI                           config.AIConfig  `json:"ai"`
 	Groups                       []store.Group    `json:"groups"`
 	Todos                        []store.Todo     `json:"todos"`
 	Notes                        []store.Note     `json:"notes"`
@@ -90,6 +94,8 @@ func NewApp() (*App, error) {
 		storeManager:  storeManager,
 		reminded:      make(map[string]struct{}),
 		updaterClient: updater.NewClient(updateRepo, updateFeedURL),
+		aiClient:      ai.NewClient(),
+		aiChatCancels: make(map[string]context.CancelFunc),
 	}, nil
 }
 
@@ -147,6 +153,7 @@ func (a *App) releaseSingleInstance() {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.CancelAIChat("")
 	a.stopReminderLoop()
 	a.releaseSingleInstance()
 	a.mu.Lock()
@@ -251,6 +258,7 @@ func (a *App) getBootstrap() (*BootstrapResponse, error) {
 		AppVersion:                   appVersion,
 		AppReleaseDate:               appReleaseDate,
 		Config:                       *cfg,
+		AI:                           a.configManager.CurrentAI(),
 		Groups:                       groups,
 		Todos:                        todos,
 		Notes:                        notes,
@@ -298,6 +306,15 @@ func (a *App) UpdateLanguage(language string) (*BootstrapResponse, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, err := a.configManager.UpdateLanguage(language); err != nil {
+		return nil, err
+	}
+	return a.getBootstrap()
+}
+
+func (a *App) UpdateTheme(theme string) (*BootstrapResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, err := a.configManager.UpdateTheme(theme); err != nil {
 		return nil, err
 	}
 	return a.getBootstrap()

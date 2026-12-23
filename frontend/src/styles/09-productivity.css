@@ -61,11 +61,12 @@
   max-height: min(520px, calc(100vh - 24px));
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--color-ffffff);
+  border-radius: 13px;
+  background: var(--floating-surface-strong);
+  backdrop-filter: blur(18px);
   padding: 6px;
   color: var(--color-18181b);
-  box-shadow: 0 14px 36px rgba(var(--accent-rgb), 0.16);
+  box-shadow: var(--shadow-popover);
   z-index: 80;
 }
 
@@ -291,10 +292,10 @@
   width: min(720px, calc(100vw - 48px));
   max-height: min(640px, calc(100vh - 15vh));
   overflow: hidden;
-  border: 1px solid rgba(var(--accent-rgb), 0.16);
-  border-radius: 16px;
-  background: var(--floating-surface);
-  box-shadow: 0 24px 70px rgba(var(--accent-rgb), 0.18), inset 0 1px 0 var(--floating-highlight);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--floating-surface-strong);
+  box-shadow: var(--shadow-modal), inset 0 1px 0 var(--floating-highlight);
   backdrop-filter: blur(24px) saturate(1.08);
   -webkit-backdrop-filter: blur(24px) saturate(1.08);
   display: grid;

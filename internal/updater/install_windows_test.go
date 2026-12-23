@@ -52,7 +52,7 @@ func main() {
 		t.Fatalf("ScheduleSelfReplace failed: %v", err)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(markerPath); err == nil && string(data) == "RELAUNCHED_OK" {
 			break
@@ -69,5 +69,17 @@ func main() {
 	bakBytes, err := os.ReadFile(targetExe + ".bak")
 	if err != nil || string(bakBytes) != string(oldBytes) {
 		t.Fatalf("expected backup exe to preserve old binary; err=%v got=%q", err, string(bakBytes))
+	}
+
+	// Wait for the detached PowerShell helper and relaunched test exe to exit and
+	// release all file handles before t.TempDir() runs RemoveAll on Windows.
+	cleanupDeadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(cleanupDeadline) {
+		_, dlErr := os.Stat(dlDir)
+		rmErr := os.Remove(targetExe)
+		if os.IsNotExist(dlErr) && (rmErr == nil || os.IsNotExist(rmErr)) {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 }

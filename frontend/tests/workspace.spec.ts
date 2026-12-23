@@ -1,15 +1,17 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { AppConfig, Note, NoteDraft, Todo, TodoDraft } from '../src/types';
+import type { AIChatDeltaEvent, AIChatInput, AIConfig, AIProbeInput, AppConfig, Note, NoteDraft, SaveAIProfileInput, Todo, TodoDraft, UpdateAIPreferencesInput } from '../src/types';
 
 type TodoUpdate = Omit<TodoDraft, 'isCompleted' | 'subitems'> & { id: string; databasePath: string };
 type NoteUpdate = NoteDraft & { id: string; databasePath: string };
 type TestState = {
-  config: AppConfig; groups: Array<{ id: string; name: string; sortOrder: number; isTrashed: boolean; trashedAt: string | null; createdAt: string; updatedAt: string }>; todos: Todo[]; notes: Note[];
+  config: AppConfig; ai: AIConfig; aiSecretKeys: Record<string, string>; groups: Array<{ id: string; name: string; sortOrder: number; isTrashed: boolean; trashedAt: string | null; createdAt: string; updatedAt: string }>; todos: Todo[]; notes: Note[];
   todoWrites: TodoUpdate[]; noteWrites: NoteUpdate[];
   delayNote: boolean; failSaves: boolean; releaseNote: (() => void) | null;
   closeHandler: (() => void) | null; hideHandler: (() => void) | null; reminderHandler: ((event: unknown) => void) | null;
   updateProgressHandler: ((progress: { downloaded: number; total: number; percent: number }) => void) | null;
+  aiChatDeltaHandler: ((event: AIChatDeltaEvent) => void) | null;
+  aiChatRequests: AIChatInput[];
   updateChecks: number; updateDownloads: number; updateInstalls: number; failUpdateDownload: boolean;
   ready: boolean; closed: number; hiddenToTray: number;
   notificationPermission: NotificationPermission; notificationFails: boolean;
@@ -32,7 +34,9 @@ async function fixture(page: Page, mode = '') {
     const base: Omit<Todo, 'id' | 'title'> = { groupId: 'default', summary: '', detailMarkdown: 'original todo body', isCompleted: false, dueDate: '', priority: 'q4', reminderAt: '', sortOrder: 0, tags: [], noteIds: [], isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, subitems: [], createdAt: stamp, updatedAt: stamp };
     const noteBase: Omit<Note, 'id' | 'title'> = { contentMarkdown: 'original note body', tags: [], todoIds: [], internalLinks: [], isPinned: false, isFavorite: false, isArchived: false, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp };
     const state: TestState = window.testState = {
-      config: { language: 'zh-CN', storageDir: 'C:/source', dbPath: 'C:/source/todo.db', desktopTransparency: 0, minimizeToTray: true },
+      config: { language: 'zh-CN', theme: 'porcelain', storageDir: 'C:/source', dbPath: 'C:/source/todo.db', desktopTransparency: 0, minimizeToTray: true },
+      ai: { enabled: false, activeProfileId: '', profiles: [], includeSubitems: true, includeWorkLogs: true, customPrompt: '' },
+      aiSecretKeys: {},
       groups: mode === 'reorder'
         ? [
           { id: 'default', name: '默认分组', sortOrder: 0, isTrashed: false, trashedAt: null, createdAt: stamp, updatedAt: stamp },
@@ -43,7 +47,7 @@ async function fixture(page: Page, mode = '') {
       todos: [{ ...base, id: 'todo-a', title: '待办 A', sortOrder: 1, reminderAt: ['reminder', 'permission'].includes(mode) ? '2000-01-01T00:00:00Z' : '' }, { ...base, id: 'todo-b', title: '待办 B', sortOrder: 2 }],
       notes: [{ ...noteBase, id: 'note-a', title: '笔记 A' }, { ...noteBase, id: 'note-b', title: '笔记 B' }],
       todoWrites: [], noteWrites: [], delayNote: mode === 'note-delay', failSaves: mode === 'save-fail', releaseNote: null,
-      closeHandler: null, hideHandler: null, reminderHandler: null, updateProgressHandler: null, updateChecks: 0, updateDownloads: 0, updateInstalls: 0, failUpdateDownload: false, ready: false, closed: 0, hiddenToTray: 0,
+      closeHandler: null, hideHandler: null, reminderHandler: null, updateProgressHandler: null, aiChatDeltaHandler: null, aiChatRequests: [], updateChecks: 0, updateDownloads: 0, updateInstalls: 0, failUpdateDownload: false, ready: false, closed: 0, hiddenToTray: 0,
       notificationPermission: mode === 'permission' ? 'denied' : 'granted', notificationFails: false, notifications: [], reminderTick: null, snoozedReminders: [],
       delayStorage: mode === 'storage-delay', releaseStorage: null,
       markdownResult: 'ok', markdownImportCalls: 0, markdownExports: [], documentExports: [],
@@ -93,7 +97,7 @@ async function fixture(page: Page, mode = '') {
     if (mode === 'empty-notes') state.notes = [];
     const interval = window.setInterval.bind(window);
     Object.defineProperty(window, 'setInterval', { value: (callback: TimerHandler, delay?: number, ...args: unknown[]) => {
-      if (delay === 30_000 && typeof callback === 'function') state.reminderTick = () => callback(...args);
+      if ((delay === 30_000 || delay === 60_000) && typeof callback === 'function') state.reminderTick = () => callback(...args);
       return interval(callback, delay, ...args);
     } });
     class TestNotification {
@@ -102,7 +106,7 @@ async function fixture(page: Page, mode = '') {
       constructor(title: string) { if (state.notificationFails) throw new Error('delivery failed'); state.notifications.push(title); }
     }
     Object.defineProperty(window, 'Notification', { value: TestNotification, configurable: true });
-    const snapshot = () => structuredClone({ desktopTransparencySupported: true, traySupported: true, globalHotkey: 'Alt+Shift+M', config: state.config, groups: state.groups.filter(g => !g.isTrashed), todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: state.groups.filter(g => g.isTrashed), todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
+    const snapshot = () => structuredClone({ desktopTransparencySupported: true, traySupported: true, globalHotkey: 'Alt+Shift+M', config: state.config, ai: state.ai, groups: state.groups.filter(g => !g.isTrashed), todos: state.todos.filter(t => !t.isTrashed), notes: state.notes.filter(n => !n.isTrashed), trash: { groups: state.groups.filter(g => g.isTrashed), todos: state.todos.filter(t => t.isTrashed), notes: state.notes.filter(n => n.isTrashed) } });
     Object.assign(window, {
       runtime: {
         EventsOnMultiple: (event: string, callback: (...args: unknown[]) => void) => {
@@ -110,6 +114,7 @@ async function fixture(page: Page, mode = '') {
           if (event === 'app:hide-requested') { state.hideHandler = () => callback(); return () => { state.hideHandler = null; }; }
           if (event === 'app:reminder-triggered') { state.reminderHandler = (payload) => callback(payload); return () => { state.reminderHandler = null; }; }
           if (event === 'app:update-progress') { state.updateProgressHandler = (payload) => callback(payload); return () => { state.updateProgressHandler = null; }; }
+          if (event === 'app:ai-chat-delta') { state.aiChatDeltaHandler = (payload) => callback(payload as AIChatDeltaEvent); return () => { state.aiChatDeltaHandler = null; }; }
           return () => {};
         },
       },
@@ -130,6 +135,7 @@ async function fixture(page: Page, mode = '') {
         },
         GetBootstrap: async () => snapshot(),
         UpdateLanguage: async (language: AppConfig['language']) => { state.config.language = language; return snapshot(); },
+        UpdateTheme: async (theme: AppConfig['theme']) => { state.config.theme = theme; return snapshot(); },
         UpdateMinimizeToTray: async (enabled: boolean) => { state.config.minimizeToTray = enabled; return snapshot(); },
         ReorderGroups: async (input: { ids: string[] }) => {
           const order = new Map<string, number>();
@@ -312,6 +318,80 @@ async function fixture(page: Page, mode = '') {
           state.notes = state.notes.map(n => ({ ...n, contentMarkdown: 'target database unique content' }));
           return snapshot();
         },
+        GetAIConfig: async () => structuredClone(state.ai),
+        SetAIEnabled: async (enabled: boolean) => {
+          state.ai = { ...state.ai, enabled };
+          return structuredClone(state.ai);
+        },
+        UpdateAIPreferences: async (input: UpdateAIPreferencesInput) => {
+          state.ai = {
+            ...state.ai,
+            includeSubitems: input.includeSubitems,
+            includeWorkLogs: input.includeWorkLogs,
+            customPrompt: input.customPrompt.trim(),
+          };
+          return structuredClone(state.ai);
+        },
+        SaveAIProfile: async (input: SaveAIProfileInput) => {
+          const id = input.id || `ai-${state.ai.profiles.length + 1}`;
+          const existing = state.ai.profiles.find(p => p.id === id);
+          let rawKey = state.aiSecretKeys[id] ?? '';
+          if (input.clearApiKey) rawKey = '';
+          else if (input.apiKey.trim()) rawKey = input.apiKey.trim();
+          if (rawKey) state.aiSecretKeys[id] = rawKey;
+          else delete state.aiSecretKeys[id];
+          const preview = rawKey ? (rawKey.length >= 10 ? `${rawKey.slice(0, 3)}••••${rawKey.slice(-4)}` : '••••') : '';
+          const normalizedBase = input.baseUrl.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+          const profile = {
+            id,
+            name: input.name.trim(),
+            preset: input.preset,
+            baseUrl: normalizedBase,
+            model: input.model.trim(),
+            temperature: input.temperature,
+            timeoutSeconds: input.timeoutSeconds,
+            maxTokens: input.maxTokens,
+            hasApiKey: Boolean(rawKey),
+            apiKeyPreview: preview,
+          };
+          const nextProfiles = existing
+            ? state.ai.profiles.map(p => (p.id === id ? profile : p))
+            : [...state.ai.profiles, profile];
+          const activeProfileId = input.setAsActive || !state.ai.activeProfileId ? id : state.ai.activeProfileId;
+          state.ai = { ...state.ai, profiles: nextProfiles, activeProfileId };
+          return structuredClone(state.ai);
+        },
+        DeleteAIProfile: async (profileId: string) => {
+          delete state.aiSecretKeys[profileId];
+          const nextProfiles = state.ai.profiles.filter(p => p.id !== profileId);
+          const activeProfileId = state.ai.activeProfileId === profileId ? (nextProfiles[0]?.id ?? '') : state.ai.activeProfileId;
+          state.ai = { ...state.ai, profiles: nextProfiles, activeProfileId };
+          return structuredClone(state.ai);
+        },
+        SetActiveAIProfile: async (profileId: string) => {
+          state.ai = { ...state.ai, activeProfileId: profileId };
+          return structuredClone(state.ai);
+        },
+        FetchAIModels: async (_input: AIProbeInput) => ['deepseek-chat', 'deepseek-reasoner'],
+        TestAIConnection: async (input: AIProbeInput) => ({
+          ok: true,
+          latencyMs: 320,
+          model: input.model,
+          endpoint: `${input.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+        }),
+        SendAIChatMessage: async (input: AIChatInput) => {
+          state.aiChatRequests.push(structuredClone(input));
+          const chunks = ['## 本周工作总结\n\n', '- 已完成：**待办 A** 联调'];
+          for (const chunk of chunks) {
+            state.aiChatDeltaHandler?.({ requestId: input.requestId, delta: chunk });
+          }
+          return {
+            content: chunks.join(''),
+            model: 'deepseek-chat',
+            canceled: false,
+          };
+        },
+        CancelAIChat: async (_requestId: string) => {},
       } } },
     });
   }, mode);
@@ -863,8 +943,8 @@ test('subitem focus and window resizing keep the workspace anchored', async ({ p
     expect(sidebar?.y).toBe(0);
     expect(sidebar!.y + sidebar!.height).toBe(size.height);
     const panel = await page.locator('.detail-panel').boundingBox();
-    expect(panel?.y).toBe(0);
-    expect(panel!.y + panel!.height).toBe(size.height);
+    expect(panel!.y).toBe(10);
+    expect(panel!.y + panel!.height).toBe(size.height - 10);
   }
   await expect(page.locator('.sidebar__topbar')).toBeInViewport();
   await expect(page.locator('.sidebar-trash-button')).toBeInViewport();
@@ -1203,8 +1283,8 @@ test('reminder banner supports snooze and settings exposes tray minimize toggle 
   await expect.poll(() => page.evaluate(() => window.testState.snoozedReminders.length)).toBe(1);
 
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await expect(page.locator('.settings-tab')).toHaveText(['常规', '快捷键', '关于']);
-  await expect(page.locator('.settings-subnav__item')).toHaveText(['数据', '基础', '语言']);
+  await expect(page.locator('.settings-tab')).toHaveText(['常规', 'AI 助手', '快捷键', '关于']);
+  await expect(page.locator('.settings-subnav__item')).toHaveText(['数据', '基础', '主题', '语言']);
   await page.locator('.settings-subnav').getByRole('button', { name: '基础', exact: true }).click();
   const traySwitch = page.getByRole('switch', { name: '关闭窗口时最小化到系统托盘', exact: true });
   await expect(traySwitch.locator('.settings-switch__thumb')).toBeVisible();
@@ -1275,7 +1355,7 @@ test('sidebar and mini-window show circular checkboxes, clear group progress, an
   // Progress ring sits in the right meta cluster alongside the colored priority flag (unified blue).
   await expect(todoARow.locator('.todo-row__meta .todo-progress-ring')).toBeVisible();
   const flagColor = await todoARow.locator('.todo-row__priority').evaluate((el) => window.getComputedStyle(el).color);
-  expect(flagColor).toBe('rgb(90, 150, 227)');
+  expect(flagColor).toBe('rgb(59, 130, 246)');
 
   // Initial state: todo-a has 2 incomplete subitems (0%), todo-b has no subitems and is incomplete (0%).
   await expect(groupProgress).toHaveAttribute('aria-valuenow', '0');
@@ -1296,7 +1376,7 @@ test('sidebar and mini-window show circular checkboxes, clear group progress, an
   await expect(todoBRow.getByRole('progressbar')).toHaveClass(/is-complete/);
   await expect(todoBRow.locator('.todo-progress-ring__fill')).toHaveCount(0);
   const completeRingStroke = await todoBRow.locator('.todo-progress-ring__arc').evaluate((el) => window.getComputedStyle(el).stroke);
-  expect(completeRingStroke).toBe('rgb(46, 184, 114)');
+  expect(completeRingStroke).toBe('rgb(34, 176, 107)');
   // Completed row divider stays at the bottom (never cuts across right-side icons at top: 50%).
   const completedAfterTop = await todoBRow.evaluate((el) => window.getComputedStyle(el, '::after').bottom);
   expect(completedAfterTop).toBe('0px');
@@ -1373,12 +1453,12 @@ test('work logs render reverse-chronological timeline with main/subitem scoping 
 
   // 1. Add a main-level work log on todo-a (which has 2 subitems).
   const addWorkLogBtn = page.getByRole('button', { name: '添加工作记录', exact: true });
-  expect(await addWorkLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(90, 150, 227)');
+  expect(await addWorkLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(59, 130, 246)');
   await addWorkLogBtn.click();
   const modal = page.locator('.work-log-modal');
   await expect(modal).toBeVisible();
   const saveLogBtn = modal.getByRole('button', { name: '保存记录', exact: true });
-  expect(await saveLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(90, 150, 227)');
+  expect(await saveLogBtn.evaluate((el) => window.getComputedStyle(el).backgroundColor)).toBe('rgb(59, 130, 246)');
   await modal.getByLabel('本次工作内容', { exact: true }).fill('对齐需求范围与里程碑');
   await modal.getByLabel('备注（可选）', { exact: true }).fill('优先交付核心模块');
   await saveLogBtn.click();
@@ -1587,4 +1667,111 @@ test('mini-window supports week/month calendar toggle, aligned subitem circles, 
   await page.screenshot({ path: testInfo.outputPath('mini-detail-wide.png') });
   await detailSheet.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(detailSheet).toHaveCount(0);
+});
+
+test('AI settings supports multi-profile OpenAI config, zero-plaintext saved keys, probes, and preferences', async ({ page }) => {
+  await fixture(page);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const modal = page.locator('.settings-modal');
+  await expect(modal).toBeVisible();
+
+  await modal.getByRole('button', { name: 'AI 助手', exact: true }).click();
+
+  // Select DeepSeek preset and verify baseUrl, model, and live endpoint preview.
+  await modal.getByRole('button', { name: 'DeepSeek', exact: true }).click();
+  await expect(modal.locator('.ai-endpoint-preview code')).toHaveText('https://api.deepseek.com/v1/chat/completions');
+
+  // Enter API key and save -> immediately transitions to encrypted locked view with zero plaintext.
+  const secretKey = 'sk-live-secret-abcd1234';
+  await modal.getByPlaceholder('sk-...').fill(secretKey);
+  await modal.getByRole('button', { name: '保存配置', exact: true }).click();
+
+  await expect(modal.locator('.ai-key-locked__badge')).toHaveText('已加密保存');
+  await expect(modal.locator('.ai-key-locked__preview')).toHaveText('sk-••••1234');
+  await expect(modal).not.toContainText(secretKey);
+  expect(await modal.locator('input[type="password"], input[type="text"]').evaluateAll((els) => els.some((el) => (el as HTMLInputElement).value.includes('sk-live-secret')))).toBe(false);
+
+  // Fetch models and pick deepseek-reasoner, then test connection.
+  await modal.getByRole('button', { name: '拉取', exact: true }).click();
+  await modal.locator('.ai-models-picker__item', { hasText: 'deepseek-reasoner' }).click();
+  await modal.getByRole('button', { name: '测试连接', exact: true }).click();
+  await expect(modal.locator('.ai-feedback--success')).toContainText('连接成功 · 延迟 320 ms · 模型 deepseek-reasoner');
+
+  // Add a second profile (Local Ollama without API key) and set it as default.
+  await modal.getByRole('button', { name: '新增模型配置', exact: true }).click();
+  await modal.getByRole('button', { name: 'Ollama 本地', exact: true }).click();
+  await modal.getByRole('button', { name: '保存配置', exact: true }).click();
+  await expect(modal.locator('.ai-profile-nav')).toHaveCount(2);
+
+  await modal.getByRole('button', { name: '设为默认', exact: true }).click();
+  await expect(modal.locator('.ai-default-pill')).toHaveText('当前默认');
+
+  // Toggle global AI assistant switch.
+  const masterSwitch = modal.getByRole('switch', { name: '启用 AI 助手' });
+  await masterSwitch.click();
+  await expect(masterSwitch).toHaveAttribute('aria-checked', 'true');
+
+  // Configure preferences & privacy.
+  await modal.getByRole('button', { name: '助手偏好与隐私', exact: true }).click();
+  const workLogSwitch = modal.getByRole('switch', { name: '发送工作记录上下文' });
+  await workLogSwitch.click();
+  await expect(workLogSwitch).toHaveAttribute('aria-checked', 'false');
+  await modal.locator('.ai-textarea').fill('用简短条目回答');
+  await modal.getByRole('button', { name: '保存偏好', exact: true }).click();
+  await expect(modal.locator('.ai-inline-saved')).toHaveText('偏好已保存');
+  expect(await page.evaluate(() => window.testState.ai.customPrompt)).toBe('用简短条目回答');
+  expect(await page.evaluate(() => window.testState.ai.includeWorkLogs)).toBe(false);
+
+  // Close settings -> sidebar now shows the single-line AI Assistant entry alongside Calendar & Mini Window.
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(modal).toHaveCount(0);
+
+  const quickItems = page.locator('.sidebar-quick-item');
+  await expect(quickItems).toHaveCount(3);
+  await page.locator('.sidebar-quick-item--ai').click();
+
+  // Right workspace switches directly to full AI Assistant pane (not a modal).
+  const aiPane = page.locator('.ai-workspace');
+  await expect(aiPane).toBeVisible();
+  await expect(page.locator('.detail-panel')).toHaveCount(0);
+
+  // Ask a question via quick prompt chip -> streams response and saves to Notes.
+  await aiPane.locator('.ai-welcome__card', { hasText: '帮我总结本周的工作总结' }).click();
+  await expect(aiPane.locator('.ai-msg__markdown')).toContainText('本周工作总结');
+  await expect(aiPane.locator('.ai-msg__markdown')).toContainText('待办 A');
+  await aiPane.getByRole('button', { name: '存为笔记', exact: true }).click();
+  await expect(aiPane.getByRole('button', { name: '已存为笔记', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.testState.notes.some((n) => n.contentMarkdown.includes('本周工作总结')))).toBe(true);
+
+  // Clicking a todo in the sidebar returns the right workspace to TodoDetailPane; clicking AI Assistant restores chat history.
+  await page.locator('[data-todo-id="todo-a"] .todo-row__main').click();
+  await expect(aiPane).toHaveCount(0);
+  await expect(page.locator('.detail-panel')).toBeVisible();
+  await page.locator('.sidebar-quick-item--ai').click();
+  await expect(aiPane.locator('.ai-msg__markdown')).toContainText('本周工作总结');
+});
+
+test('sidebar search button opens global search and settings switches Porcelain and Warm Paper themes', async ({ page }) => {
+  await fixture(page);
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('porcelain');
+
+  // Top-left magnifying glass button opens Global Search dialog.
+  await page.locator('.sidebar__topbar').getByRole('button', { name: '全局搜索', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '全局搜索' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '全局搜索' })).toHaveCount(0);
+
+  // Switch theme in Settings -> General -> Theme.
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const modal = page.locator('.settings-modal');
+  await modal.locator('.settings-subnav').getByRole('button', { name: '主题', exact: true }).click();
+  const paperRadio = modal.getByRole('radio', { name: /温润纸感/ });
+  await paperRadio.click();
+  await expect(paperRadio).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('paper');
+
+  const porcelainRadio = modal.getByRole('radio', { name: /瓷釉极简/ });
+  await porcelainRadio.click();
+  await expect(porcelainRadio).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('porcelain');
 });

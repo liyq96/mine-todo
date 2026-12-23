@@ -1,5 +1,6 @@
 export type Locale = 'zh-CN' | 'en-US';
-export type SettingsTab = 'data' | 'shortcuts' | 'about';
+export type AppTheme = 'porcelain' | 'paper';
+export type SettingsTab = 'data' | 'ai' | 'shortcuts' | 'about';
 export type SaveStatus = 'saved' | 'typing' | 'saving' | 'failed';
 export type DirectorySwitchMode = 'copy' | 'fresh';
 export type PendingSubitem = { id: string; content: string };

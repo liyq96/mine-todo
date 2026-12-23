@@ -114,7 +114,7 @@ export function SubitemWorkLogModal({
               title={copy.modal.close}
               onClick={onClose}
             >
-              <IconX size={15} stroke={2} aria-hidden="true" />
+              <IconX size={16} stroke={2} aria-hidden="true" />
             </button>
           </div>
         </div>

@@ -4,6 +4,7 @@ import { emptyDraft, fromTodo, persistableDraft, readError, sortTodos } from '..
 import { backend } from '../lib/wails';
 import { useTodoAutosave } from './useTodoAutosave';
 import type {
+  AIConfig,
   AppConfig,
   BootstrapResponse,
   CreateTodoWorkLogInput,
@@ -23,6 +24,15 @@ type UseTodoWorkspaceArgs = {
   suspended?: boolean;
 };
 
+const EMPTY_AI_CONFIG: AIConfig = {
+  enabled: false,
+  activeProfileId: '',
+  profiles: [],
+  includeSubitems: true,
+  includeWorkLogs: true,
+  customPrompt: '',
+};
+
 export function useTodoWorkspace({
   unknownErrorText,
   setSaving,
@@ -30,6 +40,7 @@ export function useTodoWorkspace({
   suspended = false,
 }: UseTodoWorkspaceArgs) {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [aiConfig, setAiConfig] = useState<AIConfig>(EMPTY_AI_CONFIG);
   const [appVersion, setAppVersion] = useState('');
   const [appReleaseDate, setAppReleaseDate] = useState('');
   const [desktopTransparencySupported, setDesktopTransparencySupported] = useState(false);
@@ -106,6 +117,7 @@ export function useTodoWorkspace({
     bootstrapVersionRef.current += 1;
     const previous = todosRef.current.find((item) => item.id === selectedIdRef.current);
     setConfig(data.config);
+    if (data.ai) setAiConfig(data.ai);
     if (data.appVersion) setAppVersion(data.appVersion);
     if (data.appReleaseDate) setAppReleaseDate(data.appReleaseDate);
     setDesktopTransparencySupported(data.desktopTransparencySupported);
@@ -526,6 +538,8 @@ export function useTodoWorkspace({
     saveStatus,
     flushCurrentTodo,
     config,
+    aiConfig,
+    setAiConfig,
     groups,
     todos,
     notes,

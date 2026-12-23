@@ -130,7 +130,7 @@ body.desktop-mode {
   background: var(--color-ffffff);
   color: var(--color-111827);
   font-weight: var(--weight-semibold);
-  box-shadow: 0 1px 2px rgba(var(--accent-rgb), 0.12);
+  box-shadow: var(--shadow-active-item);
 }
 .desktop-calendar.is-collapsed .desktop-calendar__header { margin-bottom: 0; }
 .desktop-calendar__header h1 {
@@ -261,7 +261,7 @@ body.desktop-mode {
   border-radius: 16px;
   background: var(--color-ffffff);
   padding: 20px;
-  box-shadow: 0 20px 60px rgba(var(--accent-rgb), 0.16);
+  box-shadow: var(--shadow-modal);
 }
 .desktop-settings__header,
 .desktop-settings__label,
@@ -276,10 +276,10 @@ body.desktop-mode {
 .desktop-settings__label output { display: grid; place-items: center; min-width: 48px; height: 28px; padding: 0 8px; border-radius: var(--radius-pill); font-size: var(--text-sm); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; background: var(--calendar-today-fill); color: var(--calendar-today-ink); }
 .desktop-settings__slider { appearance: none; display: block; width: 100%; height: 28px; padding: 0; margin: 0; border: 0; border-radius: var(--radius-compact); background: transparent; cursor: pointer; }
 .desktop-settings__slider::-webkit-slider-runnable-track { height: 4px; border-radius: var(--radius-pill); background: linear-gradient(to right, var(--calendar-selected-line) 0%, var(--calendar-selected-line) var(--transparency-progress), var(--line) var(--transparency-progress), var(--line) 100%); }
-.desktop-settings__slider::-webkit-slider-thumb { appearance: none; box-sizing: border-box; width: 16px; height: 16px; margin-top: -6px; border: 2px solid var(--calendar-selected-line); border-radius: var(--radius-pill); background: var(--color-ffffff); box-shadow: 0 2px 5px rgba(var(--accent-rgb), 0.16); }
+.desktop-settings__slider::-webkit-slider-thumb { appearance: none; box-sizing: border-box; width: 16px; height: 16px; margin-top: -6px; border: 2px solid var(--calendar-selected-line); border-radius: var(--radius-pill); background: var(--color-ffffff); box-shadow: var(--shadow-active-item); }
 .desktop-settings__slider::-moz-range-track { height: 4px; border-radius: var(--radius-pill); background: var(--line); }
 .desktop-settings__slider::-moz-range-progress { height: 4px; border-radius: var(--radius-pill); background: var(--calendar-selected-line); }
-.desktop-settings__slider::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border: 2px solid var(--calendar-selected-line); border-radius: var(--radius-pill); background: var(--color-ffffff); box-shadow: 0 2px 5px rgba(var(--accent-rgb), 0.16); }
+.desktop-settings__slider::-moz-range-thumb { box-sizing: border-box; width: 16px; height: 16px; border: 2px solid var(--calendar-selected-line); border-radius: var(--radius-pill); background: var(--color-ffffff); box-shadow: var(--shadow-active-item); }
 .desktop-settings__slider:hover::-webkit-slider-thumb { border-color: var(--calendar-today-ink); }
 .desktop-settings__slider:hover::-moz-range-thumb { border-color: var(--calendar-today-ink); }
 .desktop-settings__slider:disabled { opacity: 0.45; cursor: default; }
@@ -298,7 +298,7 @@ body.desktop-mode {
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--color-ffffff);
-  box-shadow: 0 20px 60px rgba(var(--accent-rgb), 0.16);
+  box-shadow: var(--shadow-modal);
   overflow: hidden;
   outline: none;
 }

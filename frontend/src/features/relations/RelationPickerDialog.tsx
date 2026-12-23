@@ -79,7 +79,7 @@ export function RelationPickerDialog({
           aria-label={closeLabel}
           title={closeLabel}
         >
-          <IconX size={17} stroke={2} aria-hidden="true" />
+          <IconX size={16} stroke={2} aria-hidden="true" />
         </button>
       </header>
 

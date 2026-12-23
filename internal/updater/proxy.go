@@ -1,10 +1,17 @@
 package updater
 
 import (
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
 )
+
+// ResolveProxy resolves the effective proxy URL for an outbound HTTP request,
+// honoring environment variables and Windows system proxy settings.
+func ResolveProxy(req *http.Request) (*url.URL, error) {
+	return resolveProxy(req)
+}
 
 // parseWindowsProxy resolves a Windows Internet Settings ProxyServer/ProxyOverride pair
 // into a proxy URL for reqURL. Returns nil when direct connection should be used.
